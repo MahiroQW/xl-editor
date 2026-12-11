@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+- README and project page now explain why to use XL, what speed and memory to expect, and what XL does not do.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added
