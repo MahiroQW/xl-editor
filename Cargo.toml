@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["xl", "setup"]
+# The installer embeds the built editor exe, so it is built separately (see build.ps1).
+default-members = ["xl"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 3

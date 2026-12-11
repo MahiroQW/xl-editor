@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XL — a text editor for huge files</title>
+<meta name="description" content="XL: a minimal text editor for Windows that opens huge files instantly. Written in Rust.">
+<link rel="icon" href="img/icon.png">
+<style>
+  :root { --bg: #303841; --bg2: #232930; --fg: #d8dee9; --dim: #8a96a3; --accent: #f9ae58; --green: #99c794; --blue: #6699cc; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg2); color: var(--fg); font: 16px/1.6 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 48px 24px 64px; }
+  header { text-align: center; }
+  header img { width: 96px; height: 96px; }
+  h1 { font-size: 44px; margin: 8px 0 4px; letter-spacing: 1px; }
+  .tag { color: var(--dim); font-size: 19px; margin: 0 0 28px; }
+  .btn { display: inline-block; background: var(--accent); color: #1d2228; font-weight: 600; padding: 12px 26px;
+         border-radius: 8px; text-decoration: none; font-size: 17px; }
+  .btn:hover { filter: brightness(1.08); }
+  .links { margin-top: 14px; color: var(--dim); font-size: 14px; }
+  .links a { color: var(--blue); text-decoration: none; margin: 0 8px; }
+  .shot { width: 100%; border-radius: 10px; margin: 40px 0 8px; box-shadow: 0 12px 40px #0008; display: block; }
+  h2 { font-size: 24px; margin: 48px 0 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
+  .card { background: var(--bg); border-radius: 10px; padding: 18px 20px; }
+  .card b { color: var(--accent); display: block; margin-bottom: 4px; }
+  .card span { color: var(--dim); font-size: 15px; }
+  table { border-collapse: collapse; width: 100%; background: var(--bg); border-radius: 10px; overflow: hidden; }
+  td, th { padding: 10px 16px; text-align: left; border-bottom: 1px solid #ffffff10; }
+  th { color: var(--dim); font-weight: 600; }
+  td:last-child { color: var(--green); font-variant-numeric: tabular-nums; }
+  .note { color: var(--dim); font-size: 14px; }
+  footer { text-align: center; color: var(--dim); font-size: 14px; margin-top: 56px; }
+  footer a { color: var(--blue); text-decoration: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="img/icon.png" alt="XL icon">
+    <h1>XL</h1>
+    <p class="tag">A minimal text editor for Windows that opens huge files instantly.</p>
+    <a class="btn" id="download" href="#">Download XL-Setup.exe</a>
+    <div class="links">
+      <a id="repo" href="#">Source code</a>·<a id="changelog" href="#">Changelog</a>·<a id="releases" href="#">All releases</a>
+    </div>
+    <p class="note">Windows 10 / 11 · installs for your user, no admin needed · free for noncommercial use</p>
+  </header>
+
+  <img class="shot" src="img/code.png" alt="XL showing Rust code with syntax colors">
+
+  <h2>Built for big files</h2>
+  <table>
+    <tr><th>On a 1 GB file with 38 million lines</th><th>Time</th></tr>
+    <tr><td>Open (file already cached by Windows)</td><td>0.2 – 0.7 s</td></tr>
+    <tr><td>Count every match of a word</td><td>0.1 s</td></tr>
+    <tr><td>Find All lines with a word</td><td>0.4 s</td></tr>
+    <tr><td>Save</td><td>1.2 s</td></tr>
+  </table>
+  <p class="note">XL reads the file straight from disk instead of loading it into memory. A 100 MB JSON on a single line scrolls as smoothly as a small file.</p>
+
+  <h2>Features</h2>
+  <div class="grid">
+    <div class="card"><b>Tabs &amp; settings</b><span>Open files as tabs or windows, reopen your tabs on start, font size, tab width.</span></div>
+    <div class="card"><b>Syntax colors</b><span>Rust, C-family, JS/TS, Go, Python, shell, JSON, YAML, SQL, HTML/XML, CSS, Lua and more.</span></div>
+    <div class="card"><b>Find, three ways</b><span>Exact, Contains, or Similar (ignores case, spaces, _ - . and accents), with a "4 of 36" counter.</span></div>
+    <div class="card"><b>Find All &amp; Find in Files</b><span>Every matching line with its number and file; double-click to jump there.</span></div>
+    <div class="card"><b>Replace All</b><span>Hundreds of thousands of replacements in one pass, undone with a single Ctrl+Z.</span></div>
+    <div class="card"><b>Format JSON &amp; XML</b><span>Turn a one-line 100 MB JSON into readable, indented lines in a fraction of a second.</span></div>
+    <div class="card"><b>Every character</b><span>Emoji with skin tones, accents, Chinese, Japanese and Korean line up and select correctly.</span></div>
+    <div class="card"><b>Clean install</b><span>Start menu entry, "Open with XL" on right-click, uninstall from Windows Settings.</span></div>
+  </div>
+
+  <img class="shot" src="img/unicode.png" alt="Emoji and many writing systems in XL">
+
+  <footer>
+    XL © 2026 MahiroQW · <a id="license" href="#">PolyForm Noncommercial License 1.0.0</a><br>
+    Free to use, change and share for noncommercial purposes, with credit. Commercial use is not allowed.
+  </footer>
+</main>
+<script>
+  // Works for any GitHub user/repo name: the page lives at <user>.github.io/<repo>/.
+  const user = (location.hostname.match(/^([^.]+)\.github\.io$/) || [])[1] || "MahiroQW";
+  const repo = location.pathname.split("/").filter(Boolean)[0] || "xl-editor";
+  const base = `https://github.com/${user}/${repo}`;
+  const set = (id, path) => { document.getElementById(id).href = base + path; };
+  set("download", "/releases/latest/download/XL-Setup.exe");
+  set("repo", "");
+  set("changelog", "/blob/main/CHANGELOG.md");
+  set("releases", "/releases");
+  set("license", "/blob/main/LICENSE.md");
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+[package]
+name = "xl-setup"
+version = "0.1.0"
+license-file = "../LICENSE.md"
+authors = ["MahiroQW"]
+edition = "2024"
+
+[dependencies]
+mslnk = "0.1.8"
+rfd = "0.18.0"
+winreg = "0.56.0"
+
+[build-dependencies]
+embed-resource = "3.0.12"

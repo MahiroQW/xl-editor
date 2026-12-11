@@ -1,0 +1,17 @@
+[package]
+name = "xl"
+version = "0.1.0"
+license-file = "../LICENSE.md"
+authors = ["MahiroQW"]
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "glow"] }
+memchr = "2.8.4"
+memmap2 = "0.9.12"
+rfd = "0.18.0"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[build-dependencies]
+embed-resource = "3.0.12"

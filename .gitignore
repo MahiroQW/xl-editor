@@ -1,0 +1,8 @@
+# Build output
+/target/
+/dist/
+
+# Local test data (large, private)
+/*.json
+/wasm_dec.txt
+*.xl-tmp

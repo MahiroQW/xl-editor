@@ -1,0 +1,5 @@
+# Store text with LF in the repo; Windows checkouts may convert.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.ps1 text eol=crlf
