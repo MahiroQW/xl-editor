@@ -8,6 +8,7 @@ mod format;
 mod results;
 mod search;
 mod syntax;
+mod theme;
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ use unicode_width::UnicodeWidthStr;
 use results::{Jump, Results};
 use search::Mode;
 use syntax::Kind;
+use theme::colors;
 use eframe::egui::{
     self, Align2, Color32, Event, FontId, Key, Modifiers, MouseWheelUnit, Rect, RichText, Sense, Stroke, TextEdit, Vec2,
     TextFormat, ViewportCommand, pos2, text::LayoutJob, vec2,
@@ -32,15 +34,6 @@ use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, Messag
 const NO_WRAP: usize = 4096;
 /// Tab width in columns, from the settings.
 static TAB: AtomicUsize = AtomicUsize::new(4);
-const BG: Color32 = Color32::from_rgb(0x30, 0x38, 0x41);
-const BG_DARK: Color32 = Color32::from_rgb(0x23, 0x29, 0x30);
-const FG: Color32 = Color32::from_rgb(0xd8, 0xde, 0xe9);
-const DIM: Color32 = Color32::from_rgb(0x65, 0x73, 0x7e);
-const SEL: Color32 = Color32::from_rgb(0x4f, 0x5b, 0x66);
-const CARET: Color32 = Color32::from_rgb(0xf9, 0xae, 0x58);
-/// Fill behind search matches.
-const HIT: Color32 = Color32::from_rgba_premultiplied(0x3e, 0x2b, 0x16, 0x40);
-
 /// The running-instance note, for "open in tabs".
 fn instance_note() -> Option<PathBuf> {
     settings::dir().map(|d| d.join("instance"))
@@ -121,16 +114,7 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn color(k: Kind) -> Color32 {
-    match k {
-        Kind::Text => FG,
-        Kind::Comment => Color32::from_rgb(0x8a, 0x96, 0xa3),
-        Kind::String => Color32::from_rgb(0x99, 0xc7, 0x94),
-        Kind::Number => CARET,
-        Kind::Keyword => Color32::from_rgb(0xc6, 0x95, 0xc6),
-        Kind::Function => Color32::from_rgb(0x66, 0x99, 0xcc),
-        Kind::Key => Color32::from_rgb(0x5f, 0xb4, 0xb4),
-        Kind::Operator => Color32::from_rgb(0xf9, 0x7b, 0x58),
-    }
+    colors().color(k)
 }
 
 /// Files above this size get the large-file warning.
@@ -544,11 +528,6 @@ struct App {
 impl App {
     fn new(ctx: &egui::Context, files: Vec<PathBuf>, settings: Settings) -> Self {
         TAB.store(settings.tab_width, Ordering::Relaxed);
-        let mut v = egui::Visuals::dark();
-        v.panel_fill = BG_DARK;
-        v.text_cursor.stroke = Stroke::new(2.0, CARET);
-        v.selection.bg_fill = SEL;
-        ctx.set_visuals(v);
         let mut app = App {
             tabs: vec![Tab::new(Doc::empty())],
             cur: 0,
@@ -925,41 +904,49 @@ impl App {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         let before = self.settings.clone();
         let s = &mut self.settings;
-        egui::Frame::new().fill(BG).inner_margin(28).show(ui, |ui| {
+        egui::Frame::new().fill(colors().bg).inner_margin(28).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            ui.heading(RichText::new("Settings").color(FG).size(22.0));
+            ui.heading(RichText::new("Settings").color(colors().fg).size(22.0));
             ui.add_space(16.0);
             egui::Grid::new("settings").num_columns(2).spacing([32.0, 18.0]).show(ui, |ui| {
-                ui.label(RichText::new("Open files").color(FG));
+                ui.label(RichText::new("Theme").color(colors().fg));
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut s.theme, None, "Match Windows");
+                    for (i, th) in theme::THEMES.iter().enumerate() {
+                        ui.radio_value(&mut s.theme, Some(i), th.name);
+                    }
+                });
+                ui.end_row();
+                ui.label(RichText::new("Open files").color(colors().fg));
                 ui.vertical(|ui| {
                     ui.radio_value(&mut s.windows, false, "As tabs in one window");
                     ui.radio_value(&mut s.windows, true, "Each in its own window");
-                    ui.label(RichText::new("With tabs, files opened from Explorer join the XL window that is already open.").color(DIM));
+                    ui.label(RichText::new("With tabs, files opened from Explorer join the XL window that is already open.").color(colors().dim));
                 });
                 ui.end_row();
-                ui.label(RichText::new("Same file again").color(FG));
+                ui.label(RichText::new("Same file again").color(colors().fg));
                 ui.checkbox(&mut s.reuse_tab, "Switch to its open tab instead of opening a new one");
                 ui.end_row();
-                ui.label(RichText::new("Remember tabs").color(FG));
+                ui.label(RichText::new("Remember tabs").color(colors().fg));
                 ui.checkbox(&mut s.remember_tabs, "Reopen the files that were open when XL closed");
                 ui.end_row();
-                ui.label(RichText::new("Large files").color(FG));
+                ui.label(RichText::new("Large files").color(colors().fg));
                 ui.checkbox(&mut s.warn_big, "Warn before opening files over 1 GB");
                 ui.end_row();
-                ui.label(RichText::new("Word wrap").color(FG));
+                ui.label(RichText::new("Word wrap").color(colors().fg));
                 ui.checkbox(&mut s.wrap, "On");
                 ui.end_row();
-                ui.label(RichText::new("Font size").color(FG));
+                ui.label(RichText::new("Font size").color(colors().fg));
                 ui.add(egui::Slider::new(&mut s.font_size, 10.0..=28.0).step_by(1.0));
                 ui.end_row();
-                ui.label(RichText::new("Tab width").color(FG));
+                ui.label(RichText::new("Tab width").color(colors().fg));
                 ui.horizontal(|ui| {
                     for w in [2, 4, 8] {
                         ui.radio_value(&mut s.tab_width, w, w.to_string());
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("Search mode").color(FG));
+                ui.label(RichText::new("Search mode").color(colors().fg));
                 ui.horizontal(|ui| {
                     for (m, name, _, _) in MODES {
                         ui.radio_value(&mut s.mode, m, name);
@@ -969,7 +956,7 @@ impl App {
             });
             ui.add_space(20.0);
             let path = settings::dir().map(|d| d.join("settings.ini").display().to_string()).unwrap_or_default();
-            ui.label(RichText::new(format!("Changes apply now and are saved to {path}")).color(DIM));
+            ui.label(RichText::new(format!("Changes apply now and are saved to {path}")).color(colors().dim));
         });
         let s = self.settings.clone();
         if s == before {
@@ -1090,7 +1077,7 @@ impl App {
         let (mode, wrap) = (self.mode, self.wrap);
         egui::MenuBar::new().ui(ui, |ui| {
             let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, c: Cmd| {
-                if ui.add(egui::Button::new(label).shortcut_text(RichText::new(keys).color(DIM))).clicked() {
+                if ui.add(egui::Button::new(label).shortcut_text(RichText::new(keys).color(colors().dim))).clicked() {
                     cmd = Some(c);
                 }
             };
@@ -1170,7 +1157,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
             for (i, t) in self.tabs.iter().enumerate() {
-                let (fill, fg) = if i == self.cur { (BG, FG) } else { (BG_DARK, DIM) };
+                let (fill, fg) = if i == self.cur { (colors().bg, colors().fg) } else { (colors().bg_dark, colors().dim) };
                 egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
                     let dot = if t.doc.dirty { " ●" } else { "" };
                     let label = egui::Label::new(RichText::new(format!("{}{dot}", t.name())).color(fg)).sense(Sense::click());
@@ -1211,22 +1198,22 @@ impl App {
         let formattable = format::detect(d.path.as_deref(), &d.read(0..d.len().min(256))).is_some();
         let (mut toggle, mut fmt) = (false, false);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(pos).color(DIM));
+            ui.label(RichText::new(pos).color(colors().dim));
             if sel > 0 {
-                ui.label(RichText::new(format!("{sel} bytes selected")).color(DIM));
+                ui.label(RichText::new(format!("{sel} bytes selected")).color(colors().dim));
             }
-            ui.label(RichText::new(msg).color(CARET));
+            ui.label(RichText::new(msg).color(colors().caret));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mb = d.len() as f64 / 1e6;
                 for s in [format!("{mb:.1} MB"), d.encoding.name().into(), if d.crlf { "CRLF" } else { "LF" }.into()] {
-                    ui.label(RichText::new(s).color(DIM));
+                    ui.label(RichText::new(s).color(colors().dim));
                 }
                 if formattable {
-                    let b = egui::Button::new(RichText::new("{ } Format").color(CARET)).fill(BG);
+                    let b = egui::Button::new(RichText::new("{ } Format").color(colors().caret)).fill(colors().bg);
                     fmt = ui.add(b).on_hover_text("Spread JSON / XML over indented lines (Shift+Alt+F)").clicked();
                 }
                 let w = if wrap { "Wrap: on" } else { "Wrap: off" };
-                if ui.add(egui::Label::new(RichText::new(w).color(DIM)).sense(Sense::click())).on_hover_text("Alt+Z").clicked() {
+                if ui.add(egui::Label::new(RichText::new(w).color(colors().dim)).sense(Sense::click())).on_hover_text("Alt+Z").clicked() {
                     toggle = true;
                 }
             });
@@ -1257,15 +1244,15 @@ impl App {
         let modes = |ui: &mut egui::Ui, act: &mut Option<Cmd>| {
             for (m, _, icon, tip) in MODES {
                 let on = mode == m;
-                let b = egui::Button::new(RichText::new(icon).monospace().color(if on { CARET } else { DIM }))
-                    .fill(if on { SEL } else { BG_DARK })
+                let b = egui::Button::new(RichText::new(icon).monospace().color(if on { colors().caret } else { colors().dim }))
+                    .fill(if on { colors().sel } else { colors().bg_dark })
                     .min_size(vec2(34.0, 0.0));
                 if ui.add(b).on_hover_text(tip).clicked() {
                     *act = Some(Cmd::Mode(m));
                 }
             }
         };
-        let hint = |ui: &mut egui::Ui, s: &str| ui.label(RichText::new(s).color(DIM));
+        let hint = |ui: &mut egui::Ui, s: &str| ui.label(RichText::new(s).color(colors().dim));
         match bar {
             Bar::Find(q) => {
                 ui.horizontal(|ui| {
@@ -1276,7 +1263,7 @@ impl App {
                     if ui.button("Find All").on_hover_text("Alt+Enter: list every matching line").clicked() {
                         act = Some(Cmd::FindAll);
                     }
-                    ui.label(RichText::new(&self.found).color(CARET).strong());
+                    ui.label(RichText::new(&self.found).color(colors().caret).strong());
                     hint(ui, "Enter / F3: next   Esc: close");
                 });
                 if let Some(with) = &mut self.replace {
@@ -1530,7 +1517,7 @@ impl App {
         }
 
         let painter = ui.painter_at(full);
-        painter.rect_filled(full, 0.0, BG);
+        painter.rect_filled(full, 0.0, colors().bg);
         let tp = ui.painter_at(text);
         let x = |c: usize| text.left() + 2.0 + (c as f32 - t.hcol as f32) * cw;
         let d = &t.doc;
@@ -1553,7 +1540,7 @@ impl App {
             let (rs, re) = (d.row_start(r, w), d.row_end(r, w));
             let buf = d.read(rs..re);
             if r.k == 0 {
-                let c = if r.line == cur_row.line { FG } else { DIM };
+                let c = if r.line == cur_row.line { colors().fg } else { colors().dim };
                 painter.text(pos2(text.left() - cw, y), Align2::RIGHT_TOP, (r.line + 1).to_string(), font.clone(), c);
             }
             while hits.get(hi).is_some_and(|h| h.end <= rs) {
@@ -1563,14 +1550,14 @@ impl App {
                 let c0 = col_of(&buf, h.start.max(rs) - rs);
                 let c1 = col_of(&buf, h.end.min(re) - rs);
                 let rect = Rect::from_x_y_ranges(x(c0)..=x(c1), y..=y + rh);
-                tp.rect_filled(rect, 2.0, HIT);
-                tp.rect_stroke(rect, 2.0, Stroke::new(1.0, CARET), egui::StrokeKind::Inside);
+                tp.rect_filled(rect, 2.0, colors().hit());
+                tp.rect_stroke(rect, 2.0, Stroke::new(1.0, colors().caret), egui::StrokeKind::Inside);
             }
             let line_end = re == d.line_end(r.line);
             if sel.start <= re && sel.end > rs && !(sel.start == re && !line_end) {
                 let c0 = col_of(&buf, sel.start.max(rs) - rs);
                 let c1 = col_of(&buf, sel.end.min(re) - rs) + usize::from(sel.end > re && line_end);
-                tp.rect_filled(Rect::from_x_y_ranges(x(c0)..=x(c1), y..=y + rh), 0.0, SEL);
+                tp.rect_filled(Rect::from_x_y_ranges(x(c0)..=x(c1), y..=y + rh), 0.0, colors().sel);
             }
             let mut job = LayoutJob::default();
             let (mut seg, mut seg_kind) = (String::new(), Kind::Text);
@@ -1593,7 +1580,7 @@ impl App {
                         // Fallback fonts have their own widths: draw each grapheme whole (so emoji sequences join) at its column.
                         flush(&mut job, &mut seg, seg_kind);
                         if !job.text.is_empty() {
-                            tp.galley(pos2(x(run_col), y), tp.layout_job(std::mem::take(&mut job)), FG);
+                            tp.galley(pos2(x(run_col), y), tp.layout_job(std::mem::take(&mut job)), colors().fg);
                         }
                         let g = if is_control(g) { "·" } else { g };
                         tp.text(pos2(x(col) + n as f32 * cw / 2.0, y), Align2::CENTER_TOP, g, font.clone(), color(k));
@@ -1617,12 +1604,12 @@ impl App {
                 col += n;
             });
             flush(&mut job, &mut seg, seg_kind);
-            tp.galley(pos2(x(run_col), y), tp.layout_job(job), FG);
+            tp.galley(pos2(x(run_col), y), tp.layout_job(job), colors().fg);
             // +1 leaves room for the caret after the last char.
             widest = widest.max(col + 1);
             if r == cur_row {
                 let cx = x(col_of(&buf, t.cursor - rs));
-                tp.line_segment([pos2(cx, y), pos2(cx, y + rh)], Stroke::new(2.0, CARET));
+                tp.line_segment([pos2(cx, y), pos2(cx, y + rh)], Stroke::new(2.0, colors().caret));
             }
             row = d.next_row(r, w);
         }
@@ -1632,12 +1619,12 @@ impl App {
             let y0 = track.top() + f * span;
             y0..=y0 + thumb_h
         });
-        let c = if bar.hovered() || bar.dragged() { DIM } else { SEL };
+        let c = if bar.hovered() || bar.dragged() { colors().dim } else { colors().sel };
         painter.rect_filled(thumb, 4.0, c);
         if let Some(h) = hbar {
             let x0 = htrack.left() + t.hcol.min(max_h) as f32 / max_h.max(1) as f32 * hspan;
             let thumb = Rect::from_x_y_ranges(x0..=x0 + thumb_w, htrack.y_range().shrink(3.0));
-            painter.rect_filled(thumb, 4.0, if h.hovered() || h.dragged() { DIM } else { SEL });
+            painter.rect_filled(thumb, 4.0, if h.hovered() || h.dragged() { colors().dim } else { colors().sel });
         }
         t.width = widest;
     }
@@ -1646,6 +1633,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        theme::apply(&ctx, theme::pick(self.settings.theme, ctx.system_theme()));
         self.handle_close(&ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         dropped.into_iter().for_each(|f| self.open_user(f));
@@ -1674,19 +1662,19 @@ impl eframe::App for App {
         }
 
         let menu = egui::Panel::top("menu")
-            .frame(egui::Frame::new().fill(BG_DARK).inner_margin(egui::Margin::symmetric(6, 2)))
+            .frame(egui::Frame::new().fill(colors().bg_dark).inner_margin(egui::Margin::symmetric(6, 2)))
             .show(ui, |ui| self.menu_bar(ui))
             .inner;
         if let Some(cmd) = menu {
             self.run(&ctx, cmd);
         }
-        egui::Panel::top("tabs").frame(egui::Frame::new().fill(BG_DARK)).show(ui, |ui| self.tab_bar(ui));
+        egui::Panel::top("tabs").frame(egui::Frame::new().fill(colors().bg_dark)).show(ui, |ui| self.tab_bar(ui));
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(BG_DARK).inner_margin(egui::Margin::symmetric(10, 4)))
+            .frame(egui::Frame::new().fill(colors().bg_dark).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(ui, |ui| self.status_bar(ui));
         if self.bar.is_some() {
             egui::Panel::bottom("bar")
-                .frame(egui::Frame::new().fill(BG_DARK).inner_margin(egui::Margin::symmetric(10, 6)))
+                .frame(egui::Frame::new().fill(colors().bg_dark).inner_margin(egui::Margin::symmetric(10, 6)))
                 .show(ui, |ui| self.bar_ui(ui));
         }
         if self.tabs[self.cur].settings {

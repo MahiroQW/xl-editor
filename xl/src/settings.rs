@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::{fs, io};
 
 use crate::search::Mode;
+use crate::theme::THEMES;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -19,11 +20,13 @@ pub struct Settings {
     pub remember_tabs: bool,
     /// Ask before opening files over 1 GB.
     pub warn_big: bool,
+    /// Index into THEMES; None follows the Windows light/dark setting.
+    pub theme: Option<usize>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { windows: false, wrap: false, font_size: 14.0, tab_width: 4, mode: Mode::Contains, reuse_tab: true, remember_tabs: true, warn_big: true }
+        Settings { windows: false, wrap: false, font_size: 14.0, tab_width: 4, mode: Mode::Contains, reuse_tab: true, remember_tabs: true, warn_big: true, theme: None }
     }
 }
 
@@ -64,6 +67,7 @@ impl Settings {
                 "warn_large_files" => s.warn_big = v != "false",
                 "font_size" => s.font_size = v.parse::<f32>().ok().filter(|f| (8.0..=40.0).contains(f)).unwrap_or(s.font_size),
                 "tab_width" => s.tab_width = v.parse().ok().filter(|w| (1..=16).contains(w)).unwrap_or(s.tab_width),
+                "theme" => s.theme = THEMES.iter().position(|t| t.key == v),
                 "search_mode" => {
                     s.mode = [Mode::Exact, Mode::Contains, Mode::Similar].into_iter().find(|&m| mode_key(m) == v).unwrap_or(s.mode);
                 }
@@ -75,7 +79,7 @@ impl Settings {
 
     fn to_text(&self) -> String {
         format!(
-            "open_in={}\nwrap={}\nfont_size={}\ntab_width={}\nsearch_mode={}\nreuse_open_tab={}\nremember_tabs={}\nwarn_large_files={}\n",
+            "open_in={}\nwrap={}\nfont_size={}\ntab_width={}\nsearch_mode={}\nreuse_open_tab={}\nremember_tabs={}\nwarn_large_files={}\ntheme={}\n",
             if self.windows { "windows" } else { "tabs" },
             self.wrap,
             self.font_size,
@@ -83,7 +87,8 @@ impl Settings {
             mode_key(self.mode),
             self.reuse_tab,
             self.remember_tabs,
-            self.warn_big
+            self.warn_big,
+            self.theme.map_or("system", |i| THEMES[i].key)
         )
     }
 }
@@ -144,9 +149,9 @@ mod tests {
 
     #[test]
     fn settings_round_trip_and_bad_values_keep_defaults() {
-        let s = Settings { windows: true, wrap: true, font_size: 17.5, tab_width: 2, mode: Mode::Similar, reuse_tab: false, remember_tabs: false, warn_big: false };
+        let s = Settings { windows: true, wrap: true, font_size: 17.5, tab_width: 2, mode: Mode::Similar, reuse_tab: false, remember_tabs: false, warn_big: false, theme: Some(3) };
         assert_eq!(Settings::parse(&s.to_text()), s);
-        let bad = Settings::parse("font_size=999\ntab_width=x\nsearch_mode=fuzzy\nnoise\nopen_in=tabs");
+        let bad = Settings::parse("font_size=999\ntab_width=x\nsearch_mode=fuzzy\nnoise\nopen_in=tabs\ntheme=neon");
         assert_eq!(bad, Settings::default());
     }
 }

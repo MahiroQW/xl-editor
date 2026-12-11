@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
+### Added
+- Themes: Dark, Midnight, Light and Sepia. By default XL matches the Windows light or dark setting and switches when it changes. Pick a theme in Settings.
+
 ## [0.1.0] - 2026-12-10
 
 First public release.
@@ -28,5 +33,6 @@ First public release.
 - Reads UTF-8, UTF-8 with BOM and UTF-16, LF and CRLF, and saves them back the same way. Saving writes a temporary copy first, so a failed save never damages the file.
 - Installer for the current user: Start menu shortcut, "Open with XL" on right-click, "Open with" entries for common text types, uninstall from Windows Settings.
 
-[Unreleased]: ../../compare/v0.1.0...HEAD
+[Unreleased]: ../../compare/v0.2.0...HEAD
+[0.2.0]: ../../compare/v0.1.0...v0.2.0
 [0.1.0]: ../../releases/tag/v0.1.0

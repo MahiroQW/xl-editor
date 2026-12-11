@@ -12,7 +12,7 @@ Written fully in Rust.</p>
 ## Features
 
 - **Huge files**: files of tens of GB open; very long single lines (minified JSON) are split into rows so nothing freezes. A warning explains the cost before opening files over 1 GB.
-- **Tabs**, dark theme, line numbers, word wrap, horizontal and vertical scrollbars.
+- **Tabs**, light and dark themes (follows Windows by default), line numbers, word wrap, horizontal and vertical scrollbars.
 - **Syntax colors** for Rust, C/C++/C#/Java/JS/TS/Go, Python, shell, PowerShell, JSON, YAML/TOML/INI, SQL, HTML/XML, CSS, Lua.
 - **Find** with three modes (Exact, Contains, Similar: ignores case, spaces, `_ - .` and accents), a `3 of 101616` counter, **Find All**, **Find in Files** across folders, **Replace** and **Replace All** (one undo step).
 - **Format** one-line JSON or XML/HTML into indented lines.
