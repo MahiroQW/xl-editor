@@ -3,115 +3,243 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>XL — a text editor for huge files</title>
+<title>XL — the text editor for huge files</title>
 <meta name="description" content="XL: a small Windows text editor that opens, searches and edits multi-gigabyte files in about a second.">
+<meta property="og:title" content="XL — the text editor for huge files">
+<meta property="og:description" content="Opens, searches and edits multi-gigabyte files in about a second. Free for Windows.">
+<meta property="og:image" content="img/code.png">
 <link rel="icon" href="img/icon.png">
 <style>
-  :root { --bg: #303841; --bg2: #232930; --fg: #d8dee9; --dim: #8a96a3; --accent: #f9ae58; --green: #99c794; --blue: #6699cc; }
+  :root { --bg: #1b1f25; --panel: #242a32; --line: #ffffff14; --fg: #e6ebf2; --dim: #9aa6b4; --accent: #f9ae58; --green: #99c794; --blue: #7fb0e0; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg2); color: var(--fg); font: 16px/1.6 "Segoe UI", system-ui, sans-serif; }
-  main { max-width: 980px; margin: 0 auto; padding: 48px 24px 64px; }
-  header { text-align: center; }
-  header img { width: 96px; height: 96px; }
-  h1 { font-size: 44px; margin: 8px 0 4px; letter-spacing: 1px; }
-  .tag { color: var(--dim); font-size: 19px; margin: 0 0 28px; }
-  .btn { display: inline-block; background: var(--accent); color: #1d2228; font-weight: 600; padding: 12px 26px;
-         border-radius: 8px; text-decoration: none; font-size: 17px; }
+  html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 "Segoe UI", system-ui, sans-serif; }
+  a { color: var(--blue); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  nav { position: sticky; top: 0; z-index: 2; background: #1b1f25e6; backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  nav .wrap { display: flex; align-items: center; gap: 28px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--fg); font-weight: 700; font-size: 20px; text-decoration: none; margin-right: auto; }
+  .brand img { width: 30px; height: 30px; }
+  nav a.item { color: var(--dim); text-decoration: none; font-size: 15px; }
+  nav a.item:hover { color: var(--fg); }
+
+  .btn { display: inline-block; background: var(--accent); color: #1d2228; font-weight: 600; padding: 13px 28px; border-radius: 8px; text-decoration: none; font-size: 17px; }
   .btn:hover { filter: brightness(1.08); }
-  .links { margin-top: 14px; color: var(--dim); font-size: 14px; }
-  .links a { color: var(--blue); text-decoration: none; margin: 0 8px; }
-  .shot { width: 100%; border-radius: 10px; margin: 40px 0 8px; box-shadow: 0 12px 40px #0008; display: block; }
-  h2 { font-size: 24px; margin: 48px 0 16px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
-  .card { background: var(--bg); border-radius: 10px; padding: 18px 20px; }
-  .card b { color: var(--accent); display: block; margin-bottom: 4px; }
-  .card span { color: var(--dim); font-size: 15px; }
-  table { border-collapse: collapse; width: 100%; background: var(--bg); border-radius: 10px; overflow: hidden; }
-  td, th { padding: 10px 16px; text-align: left; border-bottom: 1px solid #ffffff10; }
-  th { color: var(--dim); font-weight: 600; }
-  td:last-child { color: var(--green); font-variant-numeric: tabular-nums; }
-  .note { color: var(--dim); font-size: 14px; }
-  li { color: var(--dim); margin: 4px 0; }
-  footer { text-align: center; color: var(--dim); font-size: 14px; margin-top: 56px; }
-  footer a { color: var(--blue); text-decoration: none; }
+  .btn.small { padding: 7px 16px; font-size: 15px; }
+  .btn.ghost { background: none; color: var(--fg); border: 1px solid #ffffff33; }
+  .btn.ghost:hover { border-color: var(--fg); filter: none; }
+
+  .hero { text-align: center; padding: 84px 0 0; background: radial-gradient(900px 420px at 50% 0, #f9ae5822, transparent 70%); }
+  h1 { font-size: clamp(38px, 6.2vw, 68px); line-height: 1.08; margin: 0 auto 20px; max-width: 14em; letter-spacing: -1px; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lead { color: var(--dim); font-size: clamp(18px, 2.2vw, 22px); max-width: 34em; margin: 0 auto 32px; }
+  .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+  .fine { color: var(--dim); font-size: 14px; margin: 16px 0 0; }
+  .shot { width: 100%; height: auto; display: block; border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 24px 70px #000a; }
+  .hero .shot { margin-top: 56px; }
+
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-top: 64px; }
+  .stats div { background: var(--panel); padding: 24px; text-align: center; }
+  .stats b { display: block; font-size: 34px; color: var(--accent); font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .stats span { color: var(--dim); font-size: 15px; }
+
+  section { padding: 96px 0 0; }
+  h2 { font-size: clamp(28px, 4vw, 40px); line-height: 1.15; margin: 0 0 16px; letter-spacing: -0.5px; }
+  .kicker { color: var(--accent); font-size: 14px; font-weight: 600; letter-spacing: 1.5px; text-transform: uppercase; margin: 0 0 8px; }
+  .sub { color: var(--dim); max-width: 44em; margin: 0 0 36px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px 24px; }
+  .card h3 { margin: 0 0 6px; font-size: 18px; }
+  .card p { margin: 0; color: var(--dim); font-size: 15.5px; }
+
+  .split { display: grid; grid-template-columns: 1fr 1.25fr; gap: 48px; align-items: center; margin-top: 72px; }
+  .split.flip { grid-template-columns: 1.25fr 1fr; }
+  .split.flip > div { order: 2; }
+  .split.text { grid-template-columns: 1fr 1.25fr; align-items: start; }
+  .grid.three { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); margin-top: 72px; }
+  .split h3 { font-size: 26px; margin: 0 0 10px; line-height: 1.2; }
+  .split p, .split li { color: var(--dim); }
+  .split ul { padding-left: 20px; margin: 12px 0 0; }
+  @media (max-width: 800px) { .split, .split.flip, .split.text { grid-template-columns: 1fr; gap: 24px; } .split.flip > div { order: 0; } nav a.item { display: none; } }
+
+  table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  td, th { padding: 13px 20px; text-align: left; border-bottom: 1px solid var(--line); }
+  tr:last-child td { border-bottom: 0; }
+  th { color: var(--dim); font-weight: 600; font-size: 15px; }
+  td:last-child, th:last-child { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td:last-child { color: var(--green); font-weight: 600; }
+  td small { color: var(--dim); display: block; font-size: 14px; }
+
+  .limits { columns: 2 320px; column-gap: 48px; padding: 0; margin: 0; list-style: none; }
+  .limits li { break-inside: avoid; color: var(--dim); padding: 10px 0 10px 26px; border-bottom: 1px solid var(--line); position: relative; }
+  .limits li::before { content: "–"; position: absolute; left: 4px; color: var(--accent); }
+
+  details { border-bottom: 1px solid var(--line); padding: 16px 0; }
+  summary { cursor: pointer; font-weight: 600; font-size: 18px; }
+  details p { color: var(--dim); margin: 10px 0 0; max-width: 46em; }
+
+  .final { text-align: center; margin-top: 96px; padding: 64px 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; }
+  .final img { width: 72px; height: 72px; }
+  .final h2 { margin: 12px 0 8px; }
+  .final p { color: var(--dim); margin: 0 0 28px; }
+  footer { text-align: center; color: var(--dim); font-size: 14px; padding: 48px 24px 56px; }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <img src="img/icon.png" alt="XL icon">
-    <h1>XL</h1>
-    <p class="tag">A small Windows text editor for files that are too big for your other editor.</p>
-    <a class="btn" id="download" href="#">Download XL-Setup.exe (8 MB)</a>
-    <div class="links">
-      <a id="repo" href="#">Source code</a>·<a id="changelog" href="#">Changelog</a>·<a id="releases" href="#">All releases</a>
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="img/icon.png" alt="">XL</a>
+    <a class="item" href="#why">Why XL</a>
+    <a class="item" href="#speed">Speed</a>
+    <a class="item" href="#features">Features</a>
+    <a class="item" href="#limits">Limits</a>
+    <a class="item" href="#faq">FAQ</a>
+    <a class="item" data-gh="" href="#">GitHub</a>
+    <a class="btn small" data-gh="/releases/latest/download/XL-Setup.exe" href="#">Download</a>
+  </div>
+</nav>
+
+<main id="top">
+  <div class="hero">
+    <div class="wrap">
+      <h1>The text editor for <em>huge</em> files.</h1>
+      <p class="lead">XL opens, searches and edits multi-gigabyte files in about a second. Small, quick, and free for Windows.</p>
+      <div class="cta">
+        <a class="btn" data-gh="/releases/latest/download/XL-Setup.exe" href="#">Download for Windows</a>
+        <a class="btn ghost" data-gh="" href="#">View source</a>
+      </div>
+      <p class="fine"><span id="version"></span>8 MB installer · Windows 10 and 11 · no admin rights needed · free for noncommercial use</p>
+      <img class="shot" src="img/code.png" width="1100" height="750" alt="XL showing Rust code with syntax colors">
+
+      <div class="stats">
+        <div><b>0.2 s</b><span>to open a 1 GB file</span></div>
+        <div><b>0.1 s</b><span>to count every match in it</span></div>
+        <div><b>38 million</b><span>lines, scrolling smoothly</span></div>
+        <div><b>8 MB</b><span>to download</span></div>
+      </div>
     </div>
-    <p class="note">Windows 10 / 11 · installs for your user, no admin needed · free for noncommercial use</p>
-  </header>
-
-  <img class="shot" src="img/code.png" alt="XL showing Rust code with syntax colors">
-
-  <h2>Why use it</h2>
-  <p>Most editors load the whole file into memory before they show anything. With a multi-gigabyte log or a 100 MB JSON on one line, they take minutes, freeze, or refuse. XL leaves the text on disk and reads only the part on screen, so the size of the file hardly matters.</p>
-  <div class="grid">
-    <div class="card"><b>Look inside a huge file</b><span>A server log, a database dump, a CSV export. It opens in about a second and scrolls like a small file.</span></div>
-    <div class="card"><b>Read minified JSON or XML</b><span>One very long line scrolls smoothly, and one command turns it into indented lines.</span></div>
-    <div class="card"><b>Search a huge file</b><span>Count the matches of a word, or list every matching line and double-click to jump to it.</span></div>
-    <div class="card"><b>Change a huge file</b><span>Type, paste, Replace All, undo, then save. A failed save never damages the file.</span></div>
   </div>
 
-  <h2>What to expect</h2>
-  <table>
-    <tr><th>On a 1 GB file with 38 million lines</th><th>Time</th></tr>
-    <tr><td>Open (about 2 s the first time, from a fast SSD)</td><td>0.2 – 0.7 s</td></tr>
-    <tr><td>Count every match of a word</td><td>0.1 s</td></tr>
-    <tr><td>List every line with a word (Find All)</td><td>0.4 s</td></tr>
-    <tr><td>Save</td><td>1.2 s</td></tr>
-  </table>
-  <p class="note">Memory use for that file is about 300 MB: 8 bytes for each line, and none for the text itself. Before opening a file over 1 GB, XL shows its own estimate of time, memory and disk space.</p>
+  <section id="why"><div class="wrap">
+    <p class="kicker">Why XL</p>
+    <h2>Your editor loads the whole file. XL does not.</h2>
+    <p class="sub">Most editors copy the whole file into memory before they show anything. With a multi-gigabyte log or a 100 MB JSON on one line, they take minutes, freeze, or refuse. XL leaves the text on disk and reads only the part on screen, so the size of the file hardly matters.</p>
+    <div class="grid">
+      <div class="card"><h3>Look inside a huge file</h3><p>A server log, a database dump, a CSV export. It opens in about a second and scrolls like a small file.</p></div>
+      <div class="card"><h3>Read minified JSON or XML</h3><p>One very long line scrolls smoothly, and one command turns it into indented lines.</p></div>
+      <div class="card"><h3>Search a huge file</h3><p>Count the matches of a word, or list every matching line and double-click to jump to it.</p></div>
+      <div class="card"><h3>Change a huge file</h3><p>Type, paste, Replace All, undo, then save. A failed save never damages the file.</p></div>
+    </div>
+  </div></section>
 
-  <h2>What it does</h2>
-  <div class="grid">
-    <div class="card"><b>Find, three ways</b><span>Exact, Contains, or Similar (ignores case, spaces, _ - . and accents), with a "4 of 36" counter.</span></div>
-    <div class="card"><b>Find All &amp; Find in Files</b><span>Every matching line with its number and file, across whole folders.</span></div>
-    <div class="card"><b>Replace All</b><span>Hundreds of thousands of replacements in one pass, undone with a single Ctrl+Z.</span></div>
-    <div class="card"><b>Syntax colors</b><span>Rust, C-family, JS/TS, Go, Python, shell, JSON, YAML, SQL, HTML/XML, CSS, Lua and more.</span></div>
-    <div class="card"><b>Every character</b><span>Emoji with skin tones, accents, Chinese, Japanese and Korean line up and select correctly.</span></div>
-    <div class="card"><b>The usual comforts</b><span>Tabs, undo and redo, word wrap, four themes that follow Windows light or dark, reopen your tabs on start.</span></div>
+  <section id="speed"><div class="wrap">
+    <p class="kicker">Speed</p>
+    <h2>What to expect</h2>
+    <p class="sub">Measured on a 1 GB file with 38 million lines.</p>
+    <table>
+      <tr><th>Action</th><th>Time</th></tr>
+      <tr><td>Open the file<small>About 2 s the first time, from a fast SSD</small></td><td>0.2 – 0.7 s</td></tr>
+      <tr><td>Count every match of a word</td><td>0.1 s</td></tr>
+      <tr><td>List every line with a word (Find All)</td><td>0.4 s</td></tr>
+      <tr><td>Save the file</td><td>1.2 s</td></tr>
+      <tr><td>Memory used<small>8 bytes for each line, none for the text itself</small></td><td>about 300 MB</td></tr>
+    </table>
+    <p class="fine">Before opening a file over 1 GB, XL shows its own estimate of time, memory and disk space for that file.</p>
+  </div></section>
+
+  <section id="features"><div class="wrap">
+    <p class="kicker">Features</p>
+    <h2>A plain editor that does the basics well</h2>
+
+    <div class="split text">
+      <div>
+        <h3>Find anything, three ways</h3>
+        <p>Search as you type, with a counter such as “3 of 101616”.</p>
+      </div>
+      <div>
+        <ul style="margin:0">
+          <li><b>Exact</b>: same upper and lower case.</li>
+          <li><b>Contains</b>: any case.</li>
+          <li><b>Similar</b>: ignores case, spaces, _ - . and accents, so “user name” finds “user_name” and “UserName”.</li>
+          <li><b>Find All</b> and <b>Find in Files</b> list every matching line, across whole folders.</li>
+          <li><b>Replace All</b> makes hundreds of thousands of changes in one pass, undone with one Ctrl+Z.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="split flip">
+      <div>
+        <h3>Every character lines up</h3>
+        <p>Emoji with skin tones and joined emoji, accents, Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Chinese, Japanese and Korean. Each one takes the right width, and the cursor never lands in the middle of a character.</p>
+        <p>XL keeps the file's encoding (UTF-8, UTF-8 with BOM, UTF-16) and line endings (LF, CRLF) when it saves.</p>
+      </div>
+      <img class="shot" src="img/unicode.png" width="1100" height="750" loading="lazy" alt="Emoji and many writing systems in XL">
+    </div>
+
+    <div class="grid three">
+      <div class="card"><h3>Syntax colors</h3><p>Rust, C, C++, C#, Java, JavaScript, TypeScript, Go, Python, shell, PowerShell, batch, JSON, YAML, TOML, INI, SQL, HTML, XML, CSS and Lua.</p></div>
+      <div class="card"><h3>Format JSON and XML</h3><p>Turn a one-line 100 MB JSON into readable, indented lines in a fraction of a second.</p></div>
+      <div class="card"><h3>Four themes</h3><p>Dark, Midnight, Light and Sepia. By default XL follows the Windows light or dark setting.</p></div>
+      <div class="card"><h3>Tabs that come back</h3><p>Open files as tabs or windows, and reopen your tabs when XL starts.</p></div>
+      <div class="card"><h3>Safe saving</h3><p>XL writes a temporary copy first, then swaps it in. A failed save leaves your file as it was.</p></div>
+      <div class="card"><h3>Clean install</h3><p>Start menu entry, “Open with XL” on right-click, and uninstall from Windows Settings.</p></div>
+    </div>
+  </div></section>
+
+  <section id="limits"><div class="wrap">
+    <p class="kicker">Limits</p>
+    <h2>What XL does not do</h2>
+    <p class="sub">XL is a plain editor, not a development environment. Know these limits before you install.</p>
+    <ul class="limits">
+      <li>Windows 10 and 11 only.</li>
+      <li>No plugins, no autocomplete, no Git, no terminal, no project tree.</li>
+      <li>No regular-expression search and no multiple cursors.</li>
+      <li>Reads UTF-8 and UTF-16. Bytes in other encodings (such as Windows-1252) show as �.</li>
+      <li>A UTF-16 file is converted in memory, so it needs about 1.5 times its size in RAM.</li>
+      <li>Saving needs as much free disk space as the size of the file.</li>
+      <li>Above about 50 million lines, viewing and searching stay fast but typing may lag.</li>
+      <li>Find All lists the first 200,000 matching lines.</li>
+    </ul>
+  </div></section>
+
+  <section id="faq"><div class="wrap">
+    <p class="kicker">FAQ</p>
+    <h2>Questions</h2>
+    <details><summary>Is XL free?</summary><p>Yes, for personal, hobby, research and other noncommercial use. You may change it and share it with credit. Commercial use is not allowed. See the <a data-gh="/blob/main/LICENSE.md" href="#">license</a>.</p></details>
+    <details><summary>Why does Windows warn me about the installer?</summary><p>The installer is not code-signed, so Windows shows “unknown publisher”. Choose “More info”, then “Run anyway”. The full source code is on GitHub if you prefer to build it yourself.</p></details>
+    <details><summary>Does it need admin rights?</summary><p>No. XL installs for your user only. To remove it, open Windows Settings, Apps, and uninstall XL.</p></details>
+    <details><summary>How big can a file be?</summary><p>The numbers on this page were measured with a 1 GB file. Bigger files work the same way: the text stays on disk, and XL keeps 8 bytes in memory for each line. Before a file over 1 GB opens, XL tells you the time, memory and disk space it expects to need.</p></details>
+    <details><summary>Can opening a file change it?</summary><p>No. XL only reads the file until you save. Do not let another program shrink the file while it is open in XL, because XL reads it from disk as you scroll.</p></details>
+    <details><summary>Where do I report a bug or see what changed?</summary><p>Report bugs on the <a data-gh="/issues" href="#">issues page</a>. Each version is listed in the <a data-gh="/blob/main/CHANGELOG.md" href="#">changelog</a>, and older installers are in <a data-gh="/releases" href="#">all releases</a>.</p></details>
+  </div></section>
+
+  <div class="wrap">
+    <div class="final">
+      <img src="img/icon.png" alt="">
+      <h2>Open that file.</h2>
+      <p>8 MB, installs in seconds, no admin rights needed.</p>
+      <a class="btn" data-gh="/releases/latest/download/XL-Setup.exe" href="#">Download for Windows</a>
+    </div>
   </div>
-
-  <img class="shot" src="img/unicode.png" alt="Emoji and many writing systems in XL">
-
-  <h2>What it does not do</h2>
-  <p>XL is a plain editor, not a development environment. Know these limits before you install:</p>
-  <ul>
-    <li>Windows 10 and 11 only.</li>
-    <li>No plugins, no autocomplete, no Git, no terminal, no project tree.</li>
-    <li>No regular-expression search and no multiple cursors.</li>
-    <li>Reads UTF-8 and UTF-16. Bytes in other encodings (such as Windows-1252) show as �.</li>
-    <li>A UTF-16 file is converted in memory, so it needs about 1.5 times its size in RAM.</li>
-    <li>Saving needs as much free disk space as the size of the file.</li>
-    <li>Above about 50 million lines, viewing and searching stay fast but typing may lag.</li>
-    <li>Find All lists the first 200,000 matching lines.</li>
-    <li>Windows may warn that the publisher is unknown, because the installer is not code-signed.</li>
-  </ul>
-
-  <footer>
-    XL © 2026 MahiroQW · <a id="license" href="#">PolyForm Noncommercial License 1.0.0</a><br>
-    Free to use, change and share for noncommercial purposes, with credit. Commercial use is not allowed.
-  </footer>
 </main>
+
+<footer>
+  XL © 2026 MahiroQW · <a data-gh="/blob/main/LICENSE.md" href="#">PolyForm Noncommercial License 1.0.0</a> · <a data-gh="" href="#">Source code</a><br>
+  Free to use, change and share for noncommercial purposes, with credit. Commercial use is not allowed.
+</footer>
+
 <script>
   // Works for any GitHub user/repo name: the page lives at <user>.github.io/<repo>/.
   const user = (location.hostname.match(/^([^.]+)\.github\.io$/) || [])[1] || "MahiroQW";
   const repo = location.pathname.split("/").filter(Boolean)[0] || "xl-editor";
-  const base = `https://github.com/${user}/${repo}`;
-  const set = (id, path) => { document.getElementById(id).href = base + path; };
-  set("download", "/releases/latest/download/XL-Setup.exe");
-  set("repo", "");
-  set("changelog", "/blob/main/CHANGELOG.md");
-  set("releases", "/releases");
-  set("license", "/blob/main/LICENSE.md");
+  for (const a of document.querySelectorAll("[data-gh]")) a.href = `https://github.com/${user}/${repo}${a.dataset.gh}`;
+  // The version line stays empty if GitHub does not answer.
+  fetch(`https://api.github.com/repos/${user}/${repo}/releases/latest`)
+    .then(r => r.ok ? r.json() : Promise.reject())
+    .then(j => { document.getElementById("version").textContent = `Version ${j.tag_name.replace(/^v/, "")} · `; })
+    .catch(() => {});
 </script>
 </body>
 </html>
