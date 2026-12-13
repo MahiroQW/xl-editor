@@ -1518,14 +1518,24 @@ impl App {
         let height = ui.text_style_height(&egui::TextStyle::Button);
         let mut list_end = 0.0;
         let area = egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, rows.len(), |ui, range| {
-            for &(depth, path, is_dir) in &rows[range] {
+            for &(depth, path, kind) in &rows[range] {
+                let is_dir = kind == tree::Kind::Folder;
                 let mark = if !is_dir { "   " } else if tree.is_open(path) { "– " } else { "+ " };
                 let text = format!("{}{mark}{}", "   ".repeat(depth), short(path));
                 let here = current.as_deref() == Some(path);
-                let color = if is_dir || here { colors().fg } else { colors().dim };
-                let r = ui.add(egui::Button::selectable(here, RichText::new(text).color(color)).frame_when_inactive(false));
+                let color = match kind {
+                    _ if here => colors().fg,
+                    tree::Kind::Folder => colors().fg,
+                    tree::Kind::Text => colors().dim,
+                    // Greyed out further: listed, but not something XL can open.
+                    tree::Kind::Other => colors().dim.gamma_multiply(0.5),
+                };
+                let mut r = ui.add(egui::Button::selectable(here, RichText::new(text).color(color)).frame_when_inactive(false));
+                if kind == tree::Kind::Other {
+                    r = r.on_hover_text("Not a text file: XL cannot open it. Right-click to rename, cut, copy or delete it.");
+                }
                 if r.clicked() {
-                    clicked = Some((path.to_path_buf(), is_dir));
+                    clicked = Some((path.to_path_buf(), kind));
                 }
                 let dir = if is_dir { path } else { path.parent().unwrap_or(&tree.root) };
                 r.context_menu(|ui| menu(ui, dir, Some(path), paste, &mut act));
@@ -1555,8 +1565,9 @@ impl App {
         }
         self.folder_hidden |= fold;
         match clicked {
-            Some((dir, true)) => self.folder.as_mut().expect("checked above").toggle(&dir),
-            Some((file, false)) => self.open_user(file),
+            Some((dir, tree::Kind::Folder)) => self.folder.as_mut().expect("checked above").toggle(&dir),
+            Some((file, tree::Kind::Text)) => self.open_user(file),
+            Some((file, tree::Kind::Other)) => self.msg = format!("{} is not a text file, so XL cannot open it", short(&file)),
             None if close => self.folder = None,
             None => {}
         }

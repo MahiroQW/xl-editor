@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-13
+
+### Changed
+- The folder panel lists every file, not only text files. Files XL cannot open are greyed out: a click does not open them, but the right-click menu can rename, cut, copy, paste and delete them.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added
@@ -55,7 +60,8 @@ First public release.
 - Reads UTF-8, UTF-8 with BOM and UTF-16, LF and CRLF, and saves them back the same way. Saving writes a temporary copy first, so a failed save never damages the file.
 - Installer for the current user: Start menu shortcut, "Open with XL" on right-click, "Open with" entries for common text types, uninstall from Windows Settings.
 
-[Unreleased]: ../../compare/v0.4.0...HEAD
+[Unreleased]: ../../compare/v0.4.1...HEAD
+[0.4.1]: ../../compare/v0.4.0...v0.4.1
 [0.4.0]: ../../compare/v0.3.0...v0.4.0
 [0.3.0]: ../../compare/v0.2.0...v0.3.0
 [0.2.0]: ../../compare/v0.1.0...v0.2.0

@@ -1,4 +1,4 @@
-//! The folder panel: a folder's subfolders and text files, read from disk when a folder is opened in the panel.
+//! The folder panel: a folder's subfolders and files, read from disk when a folder is opened in the panel.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -8,8 +8,18 @@ use std::time::SystemTime;
 
 use crate::results::is_text;
 
-/// One line of the panel: how deep it sits, its path, and whether it is a folder.
-pub type Row<'a> = (usize, &'a Path, bool);
+/// What a line of the panel is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Folder,
+    /// A file XL can show: text, or empty.
+    Text,
+    /// Any other file. It is listed so it can be renamed, moved, copied and deleted, but not opened.
+    Other,
+}
+
+/// One line of the panel: how deep it sits, its path, and what it is.
+pub type Row<'a> = (usize, &'a Path, Kind);
 
 pub struct Tree {
     pub root: PathBuf,
@@ -18,7 +28,7 @@ pub struct Tree {
 }
 
 /// A folder's entries, and the folder's modified time when they were read: it changes when an entry comes, goes or is renamed.
-type Listing = (Option<SystemTime>, Vec<(PathBuf, bool)>);
+type Listing = (Option<SystemTime>, Vec<(PathBuf, Kind)>);
 
 fn modified(dir: &Path) -> Option<SystemTime> {
     fs::metadata(dir).and_then(|m| m.modified()).ok()
@@ -119,20 +129,27 @@ pub fn delete(_: &Path) -> io::Result<()> {
     Err(io::Error::other("the Recycle Bin is only on Windows"))
 }
 
-/// The subfolders of `dir` and the files XL can show as text (empty ones too); none if it cannot be read.
+/// The subfolders and files of `dir`, folders first, then by name; none if it cannot be read.
 fn list(dir: &Path) -> Listing {
     // Windows gives changes a few ms apart the same time, so a fresh stamp is dropped and the next refresh reads again.
     let stamp = modified(dir).filter(|t| t.elapsed().is_ok_and(|age| age.as_millis() > 100));
-    let mut out: Vec<(PathBuf, bool)> = fs::read_dir(dir)
+    let mut out: Vec<(PathBuf, Kind)> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
             let (p, meta) = (e.path(), e.metadata().ok()?);
-            (meta.is_dir() || meta.len() == 0 || is_text(&p)).then_some((p, meta.is_dir()))
+            let kind = if meta.is_dir() {
+                Kind::Folder
+            } else if meta.len() == 0 || is_text(&p) {
+                Kind::Text
+            } else {
+                Kind::Other
+            };
+            Some((p, kind))
         })
         .collect();
-    out.sort_by_cached_key(|(p, is_dir)| (!is_dir, p.file_name().map(|n| n.to_string_lossy().to_lowercase())));
+    out.sort_by_cached_key(|(p, kind)| (*kind != Kind::Folder, p.file_name().map(|n| n.to_string_lossy().to_lowercase())));
     (stamp, out)
 }
 
@@ -176,9 +193,9 @@ impl Tree {
     }
 
     fn add_rows<'a>(&'a self, dir: &Path, depth: usize, out: &mut Vec<Row<'a>>) {
-        for (p, is_dir) in self.open.get(dir).into_iter().flat_map(|l| &l.1) {
-            out.push((depth, p, *is_dir));
-            if *is_dir {
+        for (p, kind) in self.open.get(dir).into_iter().flat_map(|l| &l.1) {
+            out.push((depth, p, *kind));
+            if *kind == Kind::Folder {
                 self.add_rows(p, depth + 1, out);
             }
         }
@@ -201,21 +218,22 @@ mod tests {
         fs::write(dir.join("sub/in.txt"), "x").expect("write");
 
         let mut t = Tree::new(dir.clone());
-        let names = |t: &Tree| -> Vec<(usize, String, bool)> {
-            t.rows().iter().map(|(d, p, is_dir)| (*d, p.file_name().expect("name").to_string_lossy().into_owned(), *is_dir)).collect()
+        use Kind::{Folder, Other, Text};
+        let names = |t: &Tree| -> Vec<(usize, String, Kind)> {
+            t.rows().iter().map(|(d, p, kind)| (*d, p.file_name().expect("name").to_string_lossy().into_owned(), *kind)).collect()
         };
-        let top = vec![(0, "sub".to_string(), true), (0, "A.rs".into(), false), (0, "b.txt".into(), false), (0, "empty.log".into(), false)];
-        assert_eq!(names(&t), top, "the binary file is left out");
+        let top = vec![(0, "sub".to_string(), Folder), (0, "A.rs".into(), Text), (0, "b.txt".into(), Text), (0, "empty.log".into(), Text), (0, "image.bin".into(), Other)];
+        assert_eq!(names(&t), top, "the binary file is listed, but not as text");
 
         t.toggle(&dir.join("sub"));
         assert!(t.is_open(&dir.join("sub")));
-        assert_eq!(names(&t)[..3], [(0, "sub".to_string(), true), (1, "deep".into(), true), (1, "in.txt".into(), false)]);
+        assert_eq!(names(&t)[..3], [(0, "sub".to_string(), Folder), (1, "deep".into(), Folder), (1, "in.txt".into(), Text)]);
 
         fs::write(dir.join("sub/new.txt"), "y").expect("write");
         t.toggle(&dir.join("sub"));
         assert_eq!(names(&t), top);
         t.toggle(&dir.join("sub"));
-        assert_eq!(names(&t)[3], (1, "new.txt".to_string(), false));
+        assert_eq!(names(&t)[3], (1, "new.txt".to_string(), Text));
 
         // New entries show up on refresh, without closing and opening the folder.
         let made = create(&dir.join("sub"), " notes.md ", false).expect("create");
@@ -224,8 +242,8 @@ mod tests {
         let moved = move_to(&dir.join("b.txt"), &dir, "c.txt").expect("rename");
         t.refresh();
         let now = names(&t);
-        assert_eq!(now[..2], [(0, "Made".to_string(), true), (0, "sub".into(), true)]);
-        assert!(now.contains(&(1, "notes.md".into(), false)) && now.contains(&(0, "c.txt".into(), false)) && !now.contains(&(0, "b.txt".into(), false)));
+        assert_eq!(now[..2], [(0, "Made".to_string(), Folder), (0, "sub".into(), Folder)]);
+        assert!(now.contains(&(1, "notes.md".into(), Text)) && now.contains(&(0, "c.txt".into(), Text)) && !now.contains(&(0, "b.txt".into(), Text)));
         assert_eq!(fs::read_to_string(&moved).expect("read"), "text");
 
         for bad in ["", "  ", "..", "a/b", "a\\b", "C:x", "A.rs", "sub"] {

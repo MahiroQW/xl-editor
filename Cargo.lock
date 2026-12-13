@@ -3506,7 +3506,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xl"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "eframe",
  "embed-resource",
@@ -3521,7 +3521,7 @@ dependencies = [
 
 [[package]]
 name = "xl-setup"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "embed-resource",
  "mslnk",
