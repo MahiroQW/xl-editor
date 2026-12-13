@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Added
 - Crash recovery: unsaved changes are copied to disk every 10 seconds. If XL or the PC stops without warning, the next start brings them back.
 - XL notices when another program changes an open file. Files up to 64 MB with no unsaved changes show the new text by themselves; for others the status bar says so, and F5 (File → Read Again from Disk) reads the file again. Saving over a file that changed asks first.
@@ -48,6 +50,7 @@ First public release.
 - Reads UTF-8, UTF-8 with BOM and UTF-16, LF and CRLF, and saves them back the same way. Saving writes a temporary copy first, so a failed save never damages the file.
 - Installer for the current user: Start menu shortcut, "Open with XL" on right-click, "Open with" entries for common text types, uninstall from Windows Settings.
 
-[Unreleased]: ../../compare/v0.2.0...HEAD
+[Unreleased]: ../../compare/v0.3.0...HEAD
+[0.3.0]: ../../compare/v0.2.0...v0.3.0
 [0.2.0]: ../../compare/v0.1.0...v0.2.0
 [0.1.0]: ../../releases/tag/v0.1.0
