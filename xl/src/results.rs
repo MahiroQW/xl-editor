@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::doc::Doc;
-use crate::search::{self, Mode};
+use crate::search::{self, How};
 
 /// Where a results line leads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,9 +52,9 @@ fn snippet(d: &Doc, line: usize, m: &Range<usize>) -> String {
 
 /// Calls `f(line, first match on it)` once per line that has a match, until `f` returns false.
 /// Returns the number of matches in the whole document.
-fn matching_lines(d: &Doc, q: &str, mode: Mode, mut f: impl FnMut(usize, Range<usize>) -> bool) -> usize {
+fn matching_lines(d: &Doc, q: &str, how: How, mut f: impl FnMut(usize, Range<usize>) -> bool) -> usize {
     let (mut count, mut last, mut more) = (0, usize::MAX, true);
-    search::each(d, q.as_bytes(), mode, |m| {
+    search::each(d, q.as_bytes(), how, |m| {
         count += 1;
         let line = d.line_of(m.start);
         if more && line != last {
@@ -71,9 +71,9 @@ fn cut_note(lines: usize) -> &'static str {
 }
 
 /// Lists every line of `d` that matches. `tab` is the id results lines jump back to.
-pub fn find_all(d: &Doc, tab: u64, name: &str, q: &str, mode: Mode, mode_name: &str) -> Results {
+pub fn find_all(d: &Doc, tab: u64, name: &str, q: &str, how: How, mode_name: &str) -> Results {
     let (mut body, mut jumps) = (String::new(), Vec::new());
-    let matches = matching_lines(d, q, mode, |line, m| {
+    let matches = matching_lines(d, q, how, |line, m| {
         jumps.push((HEADER + jumps.len(), Jump::Tab(tab, m.start)));
         let _ = writeln!(body, "{:>9}: {}", line + 1, snippet(d, line, &m));
         jumps.len() < MAX_LINES
@@ -113,13 +113,13 @@ fn list_files(dir: &Path) -> Vec<PathBuf> {
 /// Matches in one file: (count, (line, byte offset in line, snippet) per matching line).
 type FileHits = (usize, Vec<(usize, usize, String)>);
 
-fn search_file(path: &Path, q: &str, mode: Mode) -> Option<FileHits> {
+fn search_file(path: &Path, q: &str, how: How) -> Option<FileHits> {
     if !is_text(path) {
         return None;
     }
     let d = Doc::open(path).ok()?;
     let mut lines = Vec::new();
-    let n = matching_lines(&d, q, mode, |line, m| {
+    let n = matching_lines(&d, q, how, |line, m| {
         lines.push((line, m.start - d.line_start(line), snippet(&d, line, &m)));
         lines.len() < MAX_LINES
     });
@@ -127,7 +127,7 @@ fn search_file(path: &Path, q: &str, mode: Mode) -> Option<FileHits> {
 }
 
 /// Searches every text file under `dir` on all cores; `total` and `done` report progress.
-pub fn find_in_files(dir: &Path, q: &str, mode: Mode, mode_name: &str, total: &AtomicUsize, done: &AtomicUsize) -> Results {
+pub fn find_in_files(dir: &Path, q: &str, how: How, mode_name: &str, total: &AtomicUsize, done: &AtomicUsize) -> Results {
     let files = list_files(dir);
     total.store(files.len(), Ordering::Relaxed);
     let next = AtomicUsize::new(0);
@@ -140,7 +140,7 @@ pub fn find_in_files(dir: &Path, q: &str, mode: Mode, mode_name: &str, total: &A
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(f) = files.get(i) else { break };
-                        if let Some(h) = search_file(f, q, mode) {
+                        if let Some(h) = search_file(f, q, how) {
                             out.push((i, h));
                         }
                         done.fetch_add(1, Ordering::Relaxed);
@@ -183,11 +183,12 @@ pub fn find_in_files(dir: &Path, q: &str, mode: Mode, mode_name: &str, total: &A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::Mode;
 
     #[test]
     fn find_all_lists_each_matching_line_once_and_jumps_to_its_first_match() {
         let d = Doc::from_bytes(b"one cat\ntwo\ncat cat three\n");
-        let r = find_all(&d, 7, "t.txt", "cat", Mode::Exact, "Exact");
+        let r = find_all(&d, 7, "t.txt", "cat", Mode::Exact.into(), "Exact");
         let lines: Vec<&str> = r.text.lines().collect();
         assert!(lines[0].contains("3 matches on 2 lines"), "{}", lines[0]);
         assert_eq!(lines[2].trim(), "1: one cat");
@@ -205,7 +206,7 @@ mod tests {
         fs::write(dir.join("bin.dat"), b"needle\0\x01").expect("write");
         fs::write(dir.join(".git/c.txt"), "needle").expect("write");
         let (total, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let r = find_in_files(&dir, "needle", Mode::Exact, "Exact", &total, &done);
+        let r = find_in_files(&dir, "needle", Mode::Exact.into(), "Exact", &total, &done);
         assert_eq!((total.load(Ordering::Relaxed), done.load(Ordering::Relaxed)), (3, 3), "bin.dat counted, .git skipped");
         assert!(r.text.starts_with("Find in Files \"needle\""), "{}", r.text);
         assert!(r.text.contains("2 matches in 2 files (3 files searched)"), "{}", r.text);

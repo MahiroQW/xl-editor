@@ -163,6 +163,7 @@
           <li><b>Exact</b>: same upper and lower case.</li>
           <li><b>Contains</b>: any case.</li>
           <li><b>Similar</b>: ignores case, spaces, _ - . and accents, so “user name” finds “user_name” and “UserName”.</li>
+          <li><b>Whole word</b>: skip matches inside longer words, so “cat” does not find “category”.</li>
           <li><b>Find All</b> and <b>Find in Files</b> list every matching line, across whole folders.</li>
           <li><b>Replace All</b> makes hundreds of thousands of changes in one pass, undone with one Ctrl+Z.</li>
         </ul>
@@ -173,7 +174,7 @@
       <div>
         <h3>Every character lines up</h3>
         <p>Emoji with skin tones and joined emoji, accents, Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Chinese, Japanese and Korean. Each one takes the right width, and the cursor never lands in the middle of a character.</p>
-        <p>XL keeps the file's encoding (UTF-8, UTF-8 with BOM, UTF-16) and line endings (LF, CRLF) when it saves.</p>
+        <p>XL reads UTF-8, UTF-16 and older encodings such as windows-1252, Shift_JIS, GBK and Big5, and saves a file back in the encoding and line endings it had.</p>
       </div>
       <img class="shot" src="img/unicode.png" width="1100" height="750" loading="lazy" alt="Emoji and many writing systems in XL">
     </div>
@@ -182,7 +183,10 @@
       <div class="card"><h3>Syntax colors</h3><p>Rust, C, C++, C#, Java, JavaScript, TypeScript, Go, Python, shell, PowerShell, batch, JSON, YAML, TOML, INI, SQL, HTML, XML, CSS and Lua.</p></div>
       <div class="card"><h3>Format JSON and XML</h3><p>Turn a one-line 100 MB JSON into readable, indented lines in a fraction of a second.</p></div>
       <div class="card"><h3>Four themes</h3><p>Dark, Midnight, Light and Sepia. By default XL follows the Windows light or dark setting.</p></div>
-      <div class="card"><h3>Tabs that come back</h3><p>Open files as tabs or windows, and reopen your tabs when XL starts.</p></div>
+      <div class="card"><h3>Tabs that come back</h3><p>Open files as tabs or windows, reopen your tabs when XL starts, and pick from a list of recent files.</p></div>
+      <div class="card"><h3>Crash recovery</h3><p>Unsaved changes are copied to disk every 10 seconds. If XL or the PC stops without warning, the next start brings them back.</p></div>
+      <div class="card"><h3>Files that change</h3><p>When another program adds to an open file, XL shows the new text or tells you, and F5 reads it again.</p></div>
+      <div class="card"><h3>Zoom</h3><p>Ctrl + mouse wheel makes the text larger or smaller.</p></div>
       <div class="card"><h3>Safe saving</h3><p>XL writes a temporary copy first, then swaps it in. A failed save leaves your file as it was.</p></div>
       <div class="card"><h3>Clean install</h3><p>Start menu entry, “Open with XL” on right-click, and uninstall from Windows Settings.</p></div>
     </div>
@@ -196,10 +200,10 @@
       <li>Windows 10 and 11 only.</li>
       <li>No plugins, no autocomplete, no Git, no terminal, no project tree.</li>
       <li>No regular-expression search and no multiple cursors.</li>
-      <li>Reads UTF-8 and UTF-16. Bytes in other encodings (such as Windows-1252) show as �.</li>
-      <li>A UTF-16 file is converted in memory, so it needs about 1.5 times its size in RAM.</li>
+      <li>The encoding is a guess: a file that is neither UTF-8 nor UTF-16 opens as windows-1252. You can pick another one in the File menu.</li>
+      <li>Only UTF-8 files stay on disk. Other encodings are converted in memory, so they need about their own size in RAM.</li>
+      <li>While a file is open in XL, other programs can add to it but cannot replace or delete it.</li>
       <li>Saving needs as much free disk space as the size of the file.</li>
-      <li>Above about 50 million lines, viewing and searching stay fast but typing may lag.</li>
       <li>Find All lists the first 200,000 matching lines.</li>
     </ul>
   </div></section>
@@ -211,7 +215,7 @@
     <details><summary>Why does Windows warn me about the installer?</summary><p>The installer is not code-signed, so Windows shows “unknown publisher”. Choose “More info”, then “Run anyway”. The full source code is on GitHub if you prefer to build it yourself.</p></details>
     <details><summary>Does it need admin rights?</summary><p>No. XL installs for your user only. To remove it, open Windows Settings, Apps, and uninstall XL.</p></details>
     <details><summary>How big can a file be?</summary><p>The numbers on this page were measured with a 1 GB file. Bigger files work the same way: the text stays on disk, and XL keeps 8 bytes in memory for each line. Before a file over 1 GB opens, XL tells you the time, memory and disk space it expects to need.</p></details>
-    <details><summary>Can opening a file change it?</summary><p>No. XL only reads the file until you save. Do not let another program shrink the file while it is open in XL, because XL reads it from disk as you scroll.</p></details>
+    <details><summary>Can opening a file change it?</summary><p>No. XL only reads the file until you save. While it is open, Windows lets other programs add to it but not replace or delete it.</p></details>
     <details><summary>Where do I report a bug or see what changed?</summary><p>Report bugs on the <a data-gh="/issues" href="#">issues page</a>. Each version is listed in the <a data-gh="/blob/main/CHANGELOG.md" href="#">changelog</a>, and older installers are in <a data-gh="/releases" href="#">all releases</a>.</p></details>
   </div></section>
 

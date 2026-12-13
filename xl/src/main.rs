@@ -5,6 +5,7 @@ mod doc;
 mod instance;
 mod settings;
 mod format;
+mod recover;
 mod results;
 mod search;
 mod syntax;
@@ -15,13 +16,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-use doc::{Doc, Row};
+use doc::{Doc, Encoding, Row};
+use recover::Recover;
 use settings::Settings;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use results::{Jump, Results};
-use search::Mode;
+use search::{How, Mode, is_word};
 use syntax::Kind;
 use theme::colors;
 use eframe::egui::{
@@ -105,10 +108,6 @@ fn rel_at_col(buf: &[u8], target: usize) -> usize {
     out.unwrap_or(buf.len())
 }
 
-fn is_word(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
-}
-
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
@@ -119,6 +118,16 @@ fn color(k: Kind) -> Color32 {
 
 /// Files above this size get the large-file warning.
 const BIG_FILE: u64 = 1 << 30;
+/// How often XL looks for files changed by other programs.
+const TICK: Duration = Duration::from_secs(2);
+/// Recovery copies are written on every this-many-th tick.
+const KEEP_EVERY: u32 = 5;
+/// An unchanged file up to this size is read again by itself when another program changes it; larger ones wait for F5.
+const AUTO_RELOAD: usize = 64 << 20;
+
+fn confirm(question: String) -> bool {
+    MessageDialog::new().set_title("XL").set_description(question).set_buttons(MessageButtons::YesNo).show() == MessageDialogResult::Yes
+}
 
 /// What opening a large file costs, estimated from its first megabyte.
 fn big_file_note(path: &std::path::Path, size: u64) -> String {
@@ -138,9 +147,6 @@ fn big_file_note(path: &std::path::Path, size: u64) -> String {
         (gb * 2.0).ceil(),
         (lines * 8) >> 20,
     );
-    if lines > 50_000_000 {
-        note += "\n• Typing may lag: each keypress updates the list of every line after it.";
-    }
     if head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
         note += &format!("\n• This file is UTF-16: XL converts it in memory, which needs about {:.1} GB of RAM.", gb * 1.5);
     }
@@ -149,11 +155,12 @@ fn big_file_note(path: &std::path::Path, size: u64) -> String {
 }
 
 /// Matches of `q` in the rows from `top` to `last`, as document ranges.
-fn visible_hits(d: &Doc, last: Row, top: Row, w: usize, q: &str, mode: Mode) -> Vec<Range<usize>> {
-    let start = d.row_start(top, w);
-    let view = Doc::from_bytes(&d.read(start..d.row_end(last, w)));
+fn visible_hits(d: &Doc, last: Row, top: Row, w: usize, q: &str, how: How) -> Vec<Range<usize>> {
+    // One byte more on each side, so whole-word search sees what the first and last word touch.
+    let start = d.row_start(top, w).saturating_sub(1);
+    let view = Doc::from_bytes(&d.read(start..(d.row_end(last, w) + 1).min(d.len())));
     let mut hits = Vec::new();
-    search::each(&view, q.as_bytes(), mode, |m| {
+    search::each(&view, q.as_bytes(), how, |m| {
         hits.push(start + m.start..start + m.end);
         true
     });
@@ -207,11 +214,17 @@ struct Tab {
     /// (line, target) for results tabs: double-clicking that line jumps to the target.
     jumps: Vec<(usize, Jump)>,
     /// Text whose matches are always highlighted (results tabs).
-    hl: Option<(String, Mode)>,
+    hl: Option<(String, How)>,
     /// Shows the settings page instead of text.
     settings: bool,
     /// Lexer states along the long line on screen, for syntax colors.
     lex: syntax::Checkpoints,
+    /// The document revision in the recovery copy on disk, if there is one.
+    kept: Option<u64>,
+    /// Another program changed the file and XL still shows the old text.
+    stale: bool,
+    /// The encoding picked with Reopen with Encoding, kept when the file is read again.
+    read_as: Option<Encoding>,
 }
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
@@ -219,7 +232,18 @@ static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 impl Tab {
     fn new(doc: Doc) -> Self {
         let id = NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed);
-        Tab { doc, cursor: 0, anchor: 0, top: 0, hcol: 0, want_col: None, wheel: Vec2::ZERO, width: 0, id, title: None, jumps: Vec::new(), hl: None, settings: false, lex: syntax::Checkpoints::default() }
+        Tab { doc, cursor: 0, anchor: 0, top: 0, hcol: 0, want_col: None, wheel: Vec2::ZERO, width: 0, id, title: None, jumps: Vec::new(), hl: None, settings: false, lex: syntax::Checkpoints::default(), kept: None, stale: false, read_as: None }
+    }
+
+    /// Swaps in the file as it is on disk now, keeping the view where it was.
+    fn reload(&mut self) -> std::io::Result<()> {
+        let Some(path) = self.doc.path.clone() else { return Ok(()) };
+        self.doc = Doc::open_as(&path, self.read_as)?;
+        self.lex = syntax::Checkpoints::default();
+        self.stale = false;
+        let len = self.doc.len();
+        (self.cursor, self.anchor, self.top) = (self.cursor.min(len), self.anchor.min(len), self.top.min(len));
+        Ok(())
     }
 
     fn name(&self) -> String {
@@ -458,6 +482,14 @@ enum Cmd {
     Format,
     Wrap,
     Mode(Mode),
+    WholeWord,
+    Reload,
+    /// Open the n-th recent file.
+    Recent(usize),
+    /// Read the file again as the n-th encoding of `doc::encodings`.
+    ReopenAs(usize),
+    /// Save in the n-th encoding from now on.
+    Encode(usize),
 }
 
 /// A Find in Files search running on another thread.
@@ -465,7 +497,12 @@ struct Job {
     rx: mpsc::Receiver<Results>,
     total: Arc<AtomicUsize>,
     done: Arc<AtomicUsize>,
-    hl: (String, Mode),
+    hl: (String, How),
+}
+
+/// The search options as the results header names them.
+fn how_name(h: How) -> String {
+    format!("{}{}", mode_name(h.mode), if h.whole { ", whole word" } else { "" })
 }
 
 fn mode_name(m: Mode) -> &'static str {
@@ -503,6 +540,14 @@ struct App {
     /// Find result shown in the bar, like "4 of 36".
     found: String,
     mode: Mode,
+    /// Find skips matches inside longer words.
+    whole: bool,
+    /// Recently opened files, newest first.
+    recent: Vec<PathBuf>,
+    /// `None` if the recovery folder cannot be used.
+    recover: Option<Recover>,
+    last_tick: Instant,
+    ticks: u32,
     /// Pointer offset inside the scrollbar thumb while it is dragged.
     grab: Option<f32>,
     /// The same for the horizontal scrollbar.
@@ -541,6 +586,11 @@ impl App {
             drag: None,
             found: String::new(),
             mode: settings.mode,
+            whole: false,
+            recent: settings::load_recent(),
+            recover: None,
+            last_tick: Instant::now(),
+            ticks: 0,
             msg: String::new(),
             title: String::new(),
             closing: false,
@@ -567,11 +617,108 @@ impl App {
             app.cur = active.min(app.tabs.len() - 1);
         }
         files.into_iter().for_each(|f| app.open(f));
+        app.recover_unsaved();
         app
     }
 
     fn tab(&mut self) -> &mut Tab {
         &mut self.tabs[self.cur]
+    }
+
+    fn how(&self) -> How {
+        How { mode: self.mode, whole: self.whole }
+    }
+
+    /// Shows a tab, in place of the current one if that is still blank.
+    fn push_tab(&mut self, tab: Tab) {
+        if self.tab().is_blank() {
+            *self.tab() = tab;
+        } else {
+            self.tabs.push(tab);
+            self.cur = self.tabs.len() - 1;
+        }
+    }
+
+    /// Opens the unsaved documents an XL that crashed left behind, and starts keeping copies of ours.
+    fn recover_unsaved(&mut self) {
+        let Some(dir) = settings::dir().map(|d| d.join("recover")) else { return };
+        match Recover::start(dir) {
+            Ok((r, found)) => {
+                self.recover = Some(r);
+                let (mut ok, mut lost) = (0, Vec::new());
+                for d in found {
+                    match d {
+                        Ok(doc) => {
+                            self.push_tab(Tab::new(doc));
+                            ok += 1;
+                        }
+                        Err(e) => lost.push(e.to_string()),
+                    }
+                }
+                if ok + lost.len() > 0 {
+                    self.msg = format!("XL did not close properly: recovered unsaved changes in {ok} tab{}", if ok == 1 { "" } else { "s" });
+                    if !lost.is_empty() {
+                        self.msg += &format!("; could not recover {}: {}", lost.len(), lost.join("; "));
+                    }
+                }
+                self.keep_unsaved();
+            }
+            Err(e) => self.msg = format!("Crash recovery is off: {e}"),
+        }
+    }
+
+    /// Brings the recovery copies on disk in line with the changed tabs.
+    fn keep_unsaved(&mut self) {
+        let Some(r) = &self.recover else { return };
+        for t in &mut self.tabs {
+            let rev = Some(t.doc.rev());
+            if !t.doc.dirty || t.title.is_some() {
+                if t.kept.take().is_some() {
+                    r.forget(t.id);
+                }
+            } else if t.kept != rev {
+                match t.doc.snapshot().map(|s| r.keep(t.id, &s)) {
+                    Some(Ok(())) => t.kept = rev,
+                    Some(Err(e)) => self.msg = format!("No recovery copy of {}: {e}", t.name()),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// Notices files that another program changed: small unchanged ones are read again, the rest are marked.
+    fn check_disk(&mut self) {
+        let t = &mut self.tabs[self.cur];
+        if !t.doc.changed_on_disk() {
+            return;
+        }
+        if t.doc.dirty || t.doc.len() > AUTO_RELOAD {
+            t.stale = true;
+            return;
+        }
+        let name = t.name();
+        self.msg = match t.reload() {
+            Ok(()) => format!("{name} changed on disk: showing the new text"),
+            Err(e) => format!("{name} changed on disk, and reading it again failed: {e}"),
+        };
+    }
+
+    /// Reads the current file again, as `encoding` if given, after asking about unsaved changes.
+    fn reload(&mut self, encoding: Option<Encoding>) {
+        let t = &mut self.tabs[self.cur];
+        if t.doc.path.is_none() {
+            self.msg = "This tab has no file to read again".into();
+            return;
+        }
+        let name = t.name();
+        if t.doc.dirty && !confirm(format!("Read {name} again from disk? Your unsaved changes will be lost.")) {
+            return;
+        }
+        t.read_as = encoding.or(t.read_as);
+        self.msg = match t.reload() {
+            Ok(()) => format!("Read {name} again as {}", t.doc.encoding.name()),
+            Err(e) => format!("Cannot read {name} again: {e}"),
+        };
     }
 
     /// Opens a file, first asking about files over 1 GB if the setting is on.
@@ -597,16 +744,18 @@ impl App {
         }
         match Doc::open(&path) {
             Ok(doc) => {
-                let t = self.tab();
-                if t.is_blank() {
-                    *t = Tab::new(doc);
-                } else {
-                    self.tabs.push(Tab::new(doc));
-                    self.cur = self.tabs.len() - 1;
-                }
+                self.push_tab(Tab::new(doc));
                 self.msg.clear();
+                self.remember(&path);
             }
             Err(e) => self.msg = format!("Cannot open {}: {e}", path.display()),
+        }
+    }
+
+    /// Puts a file first in the File menu's recent list.
+    fn remember(&mut self, path: &std::path::Path) {
+        if let Err(e) = settings::add_recent(&mut self.recent, path) {
+            self.msg = format!("Recent files not saved: {e}");
         }
     }
 
@@ -619,12 +768,21 @@ impl App {
                 None => return false,
             },
         };
+        let same = t.doc.path.as_ref() == Some(&path);
+        if same && t.doc.changed_on_disk() && !confirm(format!("Another program changed {} after XL read it. Replace it with your text?", t.name())) {
+            return false;
+        }
         let res = t.doc.save(&path);
         t.cursor = t.cursor.min(t.doc.len());
         t.anchor = t.anchor.min(t.doc.len());
         match res {
             Ok(()) => {
+                t.stale = false;
                 self.msg = format!("Saved {}", path.display());
+                if !same {
+                    self.remember(&path);
+                }
+                self.keep_unsaved();
                 true
             }
             Err(e) => {
@@ -649,7 +807,10 @@ impl App {
                 _ => return false,
             }
         }
-        self.tabs.remove(i);
+        let closed = self.tabs.remove(i);
+        if let (Some(r), Some(_)) = (&self.recover, closed.kept) {
+            r.forget(closed.id);
+        }
         if self.tabs.is_empty() {
             self.tabs.push(Tab::new(Doc::empty()));
         }
@@ -661,14 +822,14 @@ impl App {
 
     /// Selects the next match; `here` searches again from the selection start, for a mode change.
     fn find_next(&mut self, q: &str, here: bool) {
-        let mode = self.mode;
+        let how = self.how();
         let t = self.tab();
         let from = if here { t.sel().start } else { t.sel().end };
         // shortcut: sync find + count, ~30 ms per 200 MB → thread if multi-GB lags
-        match search::find(&t.doc, q.as_bytes(), mode, from) {
+        match search::find(&t.doc, q.as_bytes(), how, from) {
             Some(m) => {
                 (t.anchor, t.cursor) = (m.start, m.end);
-                let (all, before) = search::count(&t.doc, q.as_bytes(), mode, m.start);
+                let (all, before) = search::count(&t.doc, q.as_bytes(), how, m.start);
                 self.found = format!("{} of {all}", before + 1);
                 self.reveal = true;
             }
@@ -697,11 +858,17 @@ impl App {
             (Modifiers::ALT, Key::Enter, Cmd::FindAll),
             (c, Key::G, Cmd::GotoLine),
             (Modifiers::NONE, Key::F3, Cmd::FindNext),
+            (Modifiers::NONE, Key::F5, Cmd::Reload),
+            (Modifiers::ALT, Key::W, Cmd::WholeWord),
             (c, Key::L, Cmd::SelectLine),
             (c, Key::D, Cmd::SelectWord),
         ];
         for (m, k, cmd) in keys {
             if ctx.input_mut(|i| i.consume_key(m, k)) {
+                if m.alt {
+                    // Windows also sends the letter as text, which the find box would type.
+                    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_))));
+                }
                 self.run(ctx, cmd);
             }
         }
@@ -781,11 +948,30 @@ impl App {
                 if let Some(Bar::Find(q)) = &self.bar
                     && !q.is_empty()
                 {
-                    let (q, mode) = (q.clone(), self.mode);
+                    let (q, how) = (q.clone(), self.how());
                     let t = &self.tabs[self.cur];
                     // shortcut: sync Find All, ~0.2 s per 200 MB → thread if multi-GB lags
-                    let r = results::find_all(&t.doc, t.id, &t.name(), &q, mode, mode_name(mode));
-                    self.open_results(r, (q, mode));
+                    let r = results::find_all(&t.doc, t.id, &t.name(), &q, how, &how_name(how));
+                    self.open_results(r, (q, how));
+                }
+            }
+            Cmd::WholeWord => {
+                self.whole = !self.whole;
+                self.find_again();
+            }
+            Cmd::Reload => self.reload(None),
+            Cmd::Recent(i) => {
+                if let Some(p) = self.recent.get(i).cloned() {
+                    self.open_user(p);
+                }
+            }
+            Cmd::ReopenAs(i) => self.reload(Some(doc::encodings()[i])),
+            Cmd::Encode(i) => {
+                let e = doc::encodings()[i];
+                let t = self.tab();
+                if t.doc.encoding != e {
+                    (t.doc.encoding, t.doc.dirty) = (e, true);
+                    self.msg = format!("The next save writes {}", e.name());
                 }
             }
             Cmd::ReplaceOne | Cmd::ReplaceAll => self.replace(cmd == Cmd::ReplaceAll),
@@ -805,17 +991,22 @@ impl App {
             Cmd::Mode(m) => {
                 if self.mode != m {
                     self.mode = m;
-                    self.found.clear();
-                    if let Some(Bar::Find(q)) = &self.bar
-                        && !q.is_empty()
-                    {
-                        let q = q.clone();
-                        self.find_next(&q, true);
-                    }
+                    self.find_again();
                 }
             }
         }
         self.reveal |= matches!(cmd, Cmd::Undo | Cmd::Redo | Cmd::SelectLine | Cmd::SelectWord);
+    }
+
+    /// Searches again from the selection, after the mode or whole-word choice changed.
+    fn find_again(&mut self) {
+        self.found.clear();
+        if let Some(Bar::Find(q)) = &self.bar
+            && !q.is_empty()
+        {
+            let q = q.clone();
+            self.find_next(&q, true);
+        }
     }
 
     /// Formats the selection, or the whole document, as JSON or XML; one undo step.
@@ -988,7 +1179,7 @@ impl App {
         if q.is_empty() {
             return;
         }
-        let (q, with, mode) = (q.clone(), with.clone(), self.mode);
+        let (q, with, mode) = (q.clone(), with.clone(), self.how());
         let t = self.tab();
         if all {
             let mut ranges = Vec::new();
@@ -1017,12 +1208,12 @@ impl App {
         if q.is_empty() || self.job.is_some() {
             return;
         }
-        let (q, dir, mode) = (q.clone(), PathBuf::from(dir), self.mode);
+        let (q, dir, mode) = (q.clone(), PathBuf::from(dir), self.how());
         let (tx, rx) = mpsc::channel();
         let (total, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (t, d, query, ctx) = (Arc::clone(&total), Arc::clone(&done), q.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = results::find_in_files(&dir, &query, mode, mode_name(mode), &t, &d);
+            let r = results::find_in_files(&dir, &query, mode, &how_name(mode), &t, &d);
             // The receiver is gone only if the app is closing; nothing left to show then.
             let _ = tx.send(r);
             ctx.request_repaint();
@@ -1031,7 +1222,7 @@ impl App {
     }
 
     /// Shows results in the "Find Results" tab, reusing it unless it was edited.
-    fn open_results(&mut self, r: Results, hl: (String, Mode)) {
+    fn open_results(&mut self, r: Results, hl: (String, How)) {
         let mut t = Tab::new(Doc::from_bytes(r.text.as_bytes()));
         t.title = Some("Find Results".into());
         t.jumps = r.jumps;
@@ -1074,7 +1265,9 @@ impl App {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) -> Option<Cmd> {
         let mut cmd = None;
-        let (mode, wrap) = (self.mode, self.wrap);
+        let (mode, wrap, whole) = (self.mode, self.wrap, self.whole);
+        let recent: Vec<String> = self.recent.iter().map(|p| p.display().to_string()).collect();
+        let (encoding, has_file) = (self.tab().doc.encoding, self.tab().doc.path.is_some());
         egui::MenuBar::new().ui(ui, |ui| {
             let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, c: Cmd| {
                 if ui.add(egui::Button::new(label).shortcut_text(RichText::new(keys).color(colors().dim))).clicked() {
@@ -1084,8 +1277,30 @@ impl App {
             ui.menu_button("File", |ui| {
                 item(ui, "New", "Ctrl+N", Cmd::New);
                 item(ui, "Open…", "Ctrl+O", Cmd::Open);
+                ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                    ui.menu_button("Open Recent", |ui| {
+                        for (i, path) in recent.iter().enumerate() {
+                            item(ui, path, "", Cmd::Recent(i));
+                        }
+                    });
+                });
                 item(ui, "Save", "Ctrl+S", Cmd::Save);
                 item(ui, "Save As…", "Ctrl+Shift+S", Cmd::SaveAs);
+                ui.separator();
+                ui.add_enabled_ui(has_file, |ui| {
+                    item(ui, "Read Again from Disk", "F5", Cmd::Reload);
+                    ui.menu_button("Reopen with Encoding", |ui| {
+                        for (i, e) in doc::encodings().into_iter().enumerate() {
+                            item(ui, e.name(), "", Cmd::ReopenAs(i));
+                        }
+                    });
+                });
+                ui.menu_button("Save with Encoding", |ui| {
+                    for (i, e) in doc::encodings().into_iter().enumerate() {
+                        let label = if e == encoding { format!("● {}", e.name()) } else { format!("○ {}", e.name()) };
+                        item(ui, &label, "", Cmd::Encode(i));
+                    }
+                });
                 ui.separator();
                 item(ui, "Close Tab", "Ctrl+W", Cmd::CloseTab);
                 item(ui, "Close All Files", "Ctrl+Shift+W", Cmd::CloseAll);
@@ -1121,6 +1336,7 @@ impl App {
                     let label = if mode == m { format!("● {name}") } else { format!("○ {name}") };
                     item(ui, &label, "", Cmd::Mode(m));
                 }
+                item(ui, if whole { "✔ Whole Word" } else { "   Whole Word" }, "Alt+W", Cmd::WholeWord);
             });
         });
         cmd
@@ -1147,6 +1363,9 @@ impl App {
             if !self.close_tab(i) {
                 return;
             }
+        }
+        if let Some(r) = &self.recover {
+            r.clear();
         }
         self.closing = true;
         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1182,6 +1401,7 @@ impl App {
         let wrap = self.wrap;
         let msg = match &self.job {
             Some(j) => format!("Searching files… {} of {}", j.done.load(Ordering::Relaxed), j.total.load(Ordering::Relaxed)),
+            None if self.tabs[self.cur].stale => "Changed on disk by another program: F5 reads it again".into(),
             None => self.msg.clone(),
         };
         let t = &self.tabs[self.cur];
@@ -1226,7 +1446,7 @@ impl App {
 
     fn bar_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let (focus, mode) = (std::mem::take(&mut self.focus_bar), self.mode);
+        let (focus, mode, whole) = (std::mem::take(&mut self.focus_bar), self.mode, self.whole);
         let (mut submit, mut act, mut focused, mut changed) = (false, None, false, false);
         let Some(bar) = &mut self.bar else { return };
         // A text box; returns (Enter pressed, text changed, has focus).
@@ -1250,6 +1470,12 @@ impl App {
                 if ui.add(b).on_hover_text(tip).clicked() {
                     *act = Some(Cmd::Mode(m));
                 }
+            }
+            let b = egui::Button::new(RichText::new("|w|").monospace().color(if whole { colors().caret } else { colors().dim }))
+                .fill(if whole { colors().sel } else { colors().bg_dark })
+                .min_size(vec2(34.0, 0.0));
+            if ui.add(b).on_hover_text("Whole word: skip matches inside longer words (Alt+W)").clicked() {
+                *act = Some(Cmd::WholeWord);
             }
         };
         let hint = |ui: &mut egui::Ui, s: &str| ui.label(RichText::new(s).color(colors().dim));
@@ -1401,6 +1627,7 @@ impl App {
 
         let area = ui.interact(Rect::from_min_max(full.min, text.max), ui.scope_id().with("text"), Sense::click_and_drag());
         let bar = ui.interact(track, ui.scope_id().with("scroll"), Sense::click_and_drag());
+        let mut zoomed = false;
         // After a key press egui can lose the pointer until it moves; the wheel should still scroll then.
         if ctx.pointer_latest_pos().is_none_or(|p| full.contains(p)) {
             for e in ctx.input(|i| i.events.clone()) {
@@ -1411,6 +1638,12 @@ impl App {
                     MouseWheelUnit::Point => delta / vec2(cw, rh),
                     MouseWheelUnit::Page => delta * rows as f32,
                 };
+                if modifiers.command {
+                    // One notch = one font size, within the range of the Settings slider.
+                    self.settings.font_size = (self.settings.font_size + d.y / 3.0).clamp(10.0, 28.0);
+                    zoomed = true;
+                    continue;
+                }
                 t.wheel += if modifiers.shift { vec2(d.y, d.x) } else { d };
             }
             let n = t.wheel.y.trunc();
@@ -1524,7 +1757,7 @@ impl App {
         let sel = t.sel();
         let cur_row = d.row_of(t.cursor, w);
         let pattern = t.hl.clone().or_else(|| match &self.bar {
-            Some(Bar::Find(q)) if !q.is_empty() => Some((q.clone(), self.mode)),
+            Some(Bar::Find(q)) if !q.is_empty() => Some((q.clone(), How { mode: self.mode, whole: self.whole })),
             _ => None,
         });
         let hits = pattern.map(|(q, mode)| visible_hits(d, t.walk(d.row_of(t.top, w), rows, true, w), d.row_of(t.top, w), w, &q, mode)).unwrap_or_default();
@@ -1627,6 +1860,12 @@ impl App {
             painter.rect_filled(thumb, 4.0, if h.hovered() || h.dragged() { colors().dim } else { colors().sel });
         }
         t.width = widest;
+        if zoomed {
+            ctx.request_repaint();
+            if let Err(e) = self.settings.save() {
+                self.msg = format!("Settings not saved: {e}");
+            }
+        }
     }
 }
 
@@ -1642,6 +1881,15 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
+        if self.last_tick.elapsed() >= TICK {
+            self.last_tick = Instant::now();
+            self.ticks += 1;
+            self.check_disk();
+            if self.ticks.is_multiple_of(KEEP_EVERY) {
+                self.keep_unsaved();
+            }
+        }
+        ctx.request_repaint_after(TICK);
 
         // The editor takes keys unless the find/goto box had focus last frame.
         let keys = !self.bar_focused && self.pending_big.is_empty();

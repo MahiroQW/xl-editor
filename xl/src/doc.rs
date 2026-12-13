@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use memmap2::Mmap;
 
@@ -14,6 +15,8 @@ pub enum Encoding {
     Utf8Bom,
     Utf16Le,
     Utf16Be,
+    /// An older one-language encoding, such as windows-1252 or Shift_JIS.
+    Legacy(&'static encoding_rs::Encoding),
 }
 
 impl Encoding {
@@ -23,8 +26,36 @@ impl Encoding {
             Encoding::Utf8Bom => "UTF-8 with BOM",
             Encoding::Utf16Le => "UTF-16 LE",
             Encoding::Utf16Be => "UTF-16 BE",
+            Encoding::Legacy(e) => e.name(),
         }
     }
+
+    fn from_name(name: &str) -> Option<Self> {
+        encodings().into_iter().find(|e| e.name() == name)
+    }
+}
+
+/// The encodings the menus offer.
+pub fn encodings() -> [Encoding; 18] {
+    use encoding_rs::{BIG5, EUC_JP, EUC_KR, GBK, SHIFT_JIS, WINDOWS_1250, WINDOWS_1251, WINDOWS_1252, WINDOWS_1253, WINDOWS_1254, WINDOWS_1255, WINDOWS_1256, WINDOWS_1257, WINDOWS_1258};
+    let legacy = [
+        WINDOWS_1252, WINDOWS_1250, WINDOWS_1251, WINDOWS_1253, WINDOWS_1254, WINDOWS_1255, WINDOWS_1256, WINDOWS_1257, WINDOWS_1258,
+        SHIFT_JIS, EUC_JP, GBK, BIG5, EUC_KR,
+    ];
+    let mut all = [Encoding::Utf8; 18];
+    all[1..4].copy_from_slice(&[Encoding::Utf8Bom, Encoding::Utf16Le, Encoding::Utf16Be]);
+    for (slot, e) in all[4..].iter_mut().zip(legacy) {
+        *slot = Encoding::Legacy(e);
+    }
+    all
+}
+
+/// A file's modified time and size when XL last read or wrote it.
+pub type Stamp = (SystemTime, u64);
+
+fn stamp_of(path: &Path) -> Option<Stamp> {
+    let m = fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 enum Orig {
@@ -62,19 +93,99 @@ pub struct Row {
     pub k: usize,
 }
 
+/// Line starts, split where the last edit was: `head` holds the starts up to it, `tail` the later ones,
+/// reversed and still without `shift`. Typing at one spot then moves no entries.
+#[derive(Default)]
+struct Lines {
+    head: Vec<usize>,
+    tail: Vec<usize>,
+    shift: isize,
+}
+
+impl Lines {
+    fn new(head: Vec<usize>) -> Self {
+        Lines { head, tail: Vec::new(), shift: 0 }
+    }
+
+    fn len(&self) -> usize {
+        self.head.len() + self.tail.len()
+    }
+
+    fn get(&self, i: usize) -> Option<usize> {
+        match self.head.get(i) {
+            Some(&s) => Some(s),
+            None => {
+                let k = self.tail.len().checked_sub(i - self.head.len() + 1)?;
+                Some(self.tail[k].wrapping_add_signed(self.shift))
+            }
+        }
+    }
+
+    /// How many lines start at or before `pos`.
+    fn upto(&self, pos: usize) -> usize {
+        let later = self.tail.partition_point(|&s| s.wrapping_add_signed(self.shift) > pos);
+        if later < self.tail.len() { self.len() - later } else { self.head.partition_point(|&s| s <= pos) }
+    }
+
+    /// Makes room for `n` more entries, growing by an eighth: doubling a list of 50 million lines wastes 400 MB.
+    fn room(v: &mut Vec<usize>, n: usize) {
+        if v.capacity() - v.len() < n {
+            v.reserve_exact(n + v.len() / 8 + 4096);
+        }
+    }
+
+    /// Moves the entries of `from` after the first `keep` onto `to`, reversed, adding `shift` to each.
+    fn pour(from: &mut Vec<usize>, keep: usize, to: &mut Vec<usize>, shift: isize) {
+        let n = from.len() - keep;
+        Self::room(to, n);
+        to.extend(from.drain(keep..).rev().map(|s| s.wrapping_add_signed(shift)));
+        // A large move leaves `from` mostly unused; give that memory back.
+        if n > 1 << 20 {
+            from.shrink_to(keep + keep / 8 + 4096);
+        }
+    }
+
+    /// Moves the split so `head` holds `n` lines.
+    fn split_at(&mut self, n: usize) {
+        if n < self.head.len() {
+            Self::pour(&mut self.head, n, &mut self.tail, -self.shift);
+        } else {
+            let keep = self.tail.len() - (n - self.head.len());
+            Self::pour(&mut self.tail, keep, &mut self.head, self.shift);
+        }
+    }
+
+    /// One edit: at `pos`, `del` bytes out and `ins` in.
+    fn edit(&mut self, pos: usize, del: usize, ins: &[u8]) {
+        let (a, b) = (self.upto(pos), self.upto(pos + del));
+        self.split_at(a);
+        self.tail.truncate(self.tail.len() - (b - a));
+        Self::room(&mut self.head, memchr::memchr_iter(b'\n', ins).count());
+        self.head.extend(memchr::memchr_iter(b'\n', ins).map(|j| pos + j + 1));
+        self.shift += ins.len().cast_signed() - del.cast_signed();
+    }
+
+    fn into_vec(mut self) -> Vec<usize> {
+        self.split_at(self.len());
+        self.head
+    }
+}
+
 pub struct Doc {
     pub path: Option<PathBuf>,
     pub encoding: Encoding,
     pub crlf: bool,
     pub dirty: bool,
+    /// The file on disk as XL last saw it; `None` for a document with no file.
+    stamp: Option<Stamp>,
     orig: Orig,
     add: Vec<u8>,
     pieces: Vec<Piece>,
     /// End offset of each piece, so a position finds its piece by binary search.
     ends: Vec<usize>,
     len: usize,
-    /// Start offset of every line; `lines[0] == 0`.
-    lines: Vec<usize>,
+    /// Start offset of every line; the first is 0.
+    lines: Lines,
     /// Undo steps; Replace All makes one step of many edits.
     undo: Vec<Vec<Edit>>,
     redo: Vec<Vec<Edit>>,
@@ -103,26 +214,69 @@ fn is_cont(b: u8) -> bool {
     b & 0xC0 == 0x80
 }
 
-/// Maps a file and decodes it into UTF-8 bytes. Returns the bytes and how many leading bytes (a BOM) to skip.
-fn load(path: &Path) -> io::Result<(Orig, usize, Encoding)> {
-    let file = File::open(path)?;
-    if file.metadata()?.len() == 0 {
-        return Ok((Orig::Mem(Vec::new()), 0, Encoding::Utf8));
+/// A file read from disk: its text as UTF-8 bytes, and how many leading bytes (a BOM) to skip.
+struct Loaded {
+    orig: Orig,
+    skip: usize,
+    encoding: Encoding,
+    stamp: Stamp,
+}
+
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+/// Larger files that are not UTF-8 stay on disk and show `�`; decoding would copy them into memory.
+const LEGACY_AUTO_MAX: usize = 256 << 20;
+
+/// Guesses the encoding from the BOM, then from whether the first 64 MB read as UTF-8.
+fn detect(b: &[u8]) -> Encoding {
+    if b.starts_with(UTF8_BOM) {
+        return Encoding::Utf8Bom;
     }
-    // SAFETY: the map is read-only. If another program truncates the file while it is open, reads can fault;
-    // every editor that maps files accepts this to open multi-GB files instantly.
+    match b.get(..2) {
+        Some([0xFF, 0xFE]) => return Encoding::Utf16Le,
+        Some([0xFE, 0xFF]) => return Encoding::Utf16Be,
+        _ => {}
+    }
+    let head = &b[..b.len().min(64 << 20)];
+    // An error with no length is only a character cut off at the end of `head`.
+    if b.len() > LEGACY_AUTO_MAX || std::str::from_utf8(head).map_or_else(|e| e.error_len().is_none(), |_| true) {
+        return Encoding::Utf8;
+    }
+    // A few stray bytes in UTF-8 text are damage; many, with no real UTF-8 characters, are another encoding.
+    let (mut good, mut bad) = (0usize, 0usize);
+    for c in head.utf8_chunks() {
+        good += c.valid().bytes().filter(|&x| x >= 0xC0).count();
+        bad += usize::from(!c.invalid().is_empty());
+    }
+    // shortcut: non-UTF-8 → guess windows-1252, no detector → user picks Reopen with Encoding
+    if bad > good { Encoding::Legacy(encoding_rs::WINDOWS_1252) } else { Encoding::Utf8 }
+}
+
+/// Reads a file as `force`, or as the encoding it looks like. UTF-8 is mapped; the others are decoded into memory.
+fn load(path: &Path, force: Option<Encoding>) -> io::Result<Loaded> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    let stamp = (meta.modified()?, meta.len());
+    if meta.len() == 0 {
+        return Ok(Loaded { orig: Orig::Mem(Vec::new()), skip: 0, encoding: force.unwrap_or(Encoding::Utf8), stamp });
+    }
+    // SAFETY: the map is read-only, and Windows refuses to shrink, replace or delete a file while it is mapped.
     let map = unsafe { Mmap::map(&file)? };
-    let utf16 = |be: bool| {
-        let units = map[2..].as_chunks::<2>().0.iter().map(|&p| if be { u16::from_be_bytes(p) } else { u16::from_le_bytes(p) });
-        let s: String = char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFD}')).collect();
-        Orig::Mem(s.into_bytes())
+    let encoding = force.unwrap_or_else(|| detect(&map));
+    let (orig, skip) = match encoding {
+        Encoding::Utf8 | Encoding::Utf8Bom => {
+            let skip = if map.starts_with(UTF8_BOM) { 3 } else { 0 };
+            (Orig::Map(map), skip)
+        }
+        Encoding::Utf16Le | Encoding::Utf16Be => {
+            let be = encoding == Encoding::Utf16Be;
+            let bom = matches!(map.get(..2), Some([0xFF, 0xFE] | [0xFE, 0xFF]));
+            let units = map[if bom { 2 } else { 0 }..].as_chunks::<2>().0.iter().map(|&p| if be { u16::from_be_bytes(p) } else { u16::from_le_bytes(p) });
+            let s: String = char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFD}')).collect();
+            (Orig::Mem(s.into_bytes()), 0)
+        }
+        Encoding::Legacy(e) => (Orig::Mem(e.decode_without_bom_handling(&map).0.into_owned().into_bytes()), 0),
     };
-    Ok(match map.get(..3) {
-        Some([0xEF, 0xBB, 0xBF]) => (Orig::Map(map), 3, Encoding::Utf8Bom),
-        _ if map.starts_with(&[0xFF, 0xFE]) => (utf16(false), 0, Encoding::Utf16Le),
-        _ if map.starts_with(&[0xFE, 0xFF]) => (utf16(true), 0, Encoding::Utf16Be),
-        _ => (Orig::Map(map), 0, Encoding::Utf8),
-    })
+    Ok(Loaded { orig, skip, encoding, stamp })
 }
 
 /// Finds every line start, split across all cores (about 1 s per few GB).
@@ -163,13 +317,20 @@ impl Doc {
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {
-        let (orig, skip, enc) = load(path)?;
-        Ok(Self::from_orig(orig, skip, enc, Some(path.to_path_buf())))
+        Self::open_as(path, None)
+    }
+
+    /// Opens a file as `encoding`, or as the encoding it looks like.
+    pub fn open_as(path: &Path, encoding: Option<Encoding>) -> io::Result<Self> {
+        let l = load(path, encoding)?;
+        let mut d = Self::from_orig(l.orig, l.skip, l.encoding, Some(path.to_path_buf()));
+        d.stamp = Some(l.stamp);
+        Ok(d)
     }
 
     fn from_orig(orig: Orig, skip: usize, encoding: Encoding, path: Option<PathBuf>) -> Self {
         let body = &orig.bytes()[skip..];
-        let lines = index_lines(body);
+        let lines = Lines::new(index_lines(body));
         let crlf = memchr::memchr(b'\n', body).is_some_and(|i| i > 0 && body[i - 1] == b'\r');
         let len = body.len();
         let pieces = if len == 0 { Vec::new() } else { vec![Piece { add: false, start: skip, len }] };
@@ -178,6 +339,7 @@ impl Doc {
             encoding,
             crlf,
             dirty: false,
+            stamp: None,
             orig,
             add: Vec::new(),
             pieces: Vec::new(),
@@ -190,6 +352,11 @@ impl Doc {
         };
         d.set_pieces(pieces);
         d
+    }
+
+    /// True if the file was changed by another program since XL read or wrote it.
+    pub fn changed_on_disk(&self) -> bool {
+        self.path.as_deref().and_then(stamp_of).is_some_and(|s| Some(s) != self.stamp)
     }
 
     fn set_pieces(&mut self, pieces: Vec<Piece>) {
@@ -247,18 +414,18 @@ impl Doc {
     }
 
     pub fn line_start(&self, line: usize) -> usize {
-        self.lines[line]
+        self.lines.get(line).expect("line number is below line_count")
     }
 
     pub fn line_of(&self, pos: usize) -> usize {
-        self.lines.partition_point(|&s| s <= pos) - 1
+        self.lines.upto(pos) - 1
     }
 
     /// End of the line's text, before any `\n` or `\r\n`.
     pub fn line_end(&self, line: usize) -> usize {
-        let Some(&next) = self.lines.get(line + 1) else { return self.len };
+        let Some(next) = self.lines.get(line + 1) else { return self.len };
         let nl = next - 1;
-        if nl > self.lines[line] && self.byte(nl - 1) == Some(b'\r') { nl - 1 } else { nl }
+        if nl > self.line_start(line) && self.byte(nl - 1) == Some(b'\r') { nl - 1 } else { nl }
     }
 
     pub fn next_char(&self, pos: usize) -> usize {
@@ -292,12 +459,12 @@ impl Doc {
     // Rows: a line of length L is cut into chunks of `w` bytes, each start moved back to a char boundary.
 
     pub fn rows_in_line(&self, line: usize, w: usize) -> usize {
-        let l = self.line_end(line) - self.lines[line];
+        let l = self.line_end(line) - self.line_start(line);
         if l == 0 { 1 } else { (l - 1) / w + 1 }
     }
 
     pub fn row_start(&self, r: Row, w: usize) -> usize {
-        let ls = self.lines[r.line];
+        let ls = self.line_start(r.line);
         let mut p = ls + r.k * w;
         while p > ls && self.byte(p).is_some_and(is_cont) {
             p -= 1;
@@ -316,7 +483,7 @@ impl Doc {
     pub fn row_of(&self, pos: usize, w: usize) -> Row {
         let line = self.line_of(pos.min(self.len));
         let rows = self.rows_in_line(line, w);
-        let k = ((pos - self.lines[line]) / w).min(rows - 1);
+        let k = ((pos - self.line_start(line)) / w).min(rows - 1);
         // Row starts move back up to 3 bytes to a char boundary, so `pos` may already be in the next row.
         let next = Row { line, k: k + 1 };
         if k + 1 < rows && pos >= self.row_start(next, w) { next } else { Row { line, k } }
@@ -325,7 +492,7 @@ impl Doc {
     pub fn next_row(&self, r: Row, w: usize) -> Option<Row> {
         if r.k + 1 < self.rows_in_line(r.line, w) {
             Some(Row { line: r.line, k: r.k + 1 })
-        } else if r.line + 1 < self.lines.len() {
+        } else if r.line + 1 < self.line_count() {
             Some(Row { line: r.line + 1, k: 0 })
         } else {
             None
@@ -433,18 +600,11 @@ impl Doc {
         copy_pieces(&self.pieces, &self.ends, &mut out, &mut i, &mut at, self.len);
         self.set_pieces(out);
 
-        // One edit (typing): shift later line starts in place, no new 10M-entry index.
         if let [(pos, del, ins)] = *changes {
-            // shortcut: shift all later line starts per keystroke → ~ms on 10M lines; tree if typing lags
-            let a = self.lines.partition_point(|&s| s <= pos);
-            let b = self.lines.partition_point(|&s| s <= pos + del);
-            let n = memchr::memchr_iter(b'\n', ins).count();
-            self.lines.splice(a..b, memchr::memchr_iter(b'\n', ins).map(|j| pos + j + 1));
-            let delta = ins.len().cast_signed() - del.cast_signed();
-            self.lines[a + n..].iter_mut().for_each(|s| *s = s.wrapping_add_signed(delta));
+            self.lines.edit(pos, del, ins);
             return;
         }
-        let old = &self.lines;
+        let old = std::mem::take(&mut self.lines).into_vec();
         let mut lines = Vec::with_capacity(old.len());
         let (mut li, mut delta) = (0, 0isize);
         for &(pos, del, ins) in changes {
@@ -460,45 +620,66 @@ impl Doc {
             delta += ins.len().cast_signed() - del.cast_signed();
         }
         lines.extend(old[li..].iter().map(|s| s.wrapping_add_signed(delta)));
-        self.lines = lines;
+        self.lines = Lines::new(lines);
     }
 
     /// Writes to a temp file, then swaps it in, so a failed save never damages the original.
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
         let name = path.file_name().map_or("file".into(), |n| n.to_string_lossy());
         let tmp = path.with_file_name(format!(".{name}.xl-tmp"));
+        // Encodings other than UTF-8 are converted in memory first, so a failed conversion writes nothing.
+        let converted = match self.encoding {
+            Encoding::Utf8 | Encoding::Utf8Bom => None,
+            Encoding::Utf16Le | Encoding::Utf16Be => {
+                let be = self.encoding == Encoding::Utf16Be;
+                let text = String::from_utf8_lossy(&self.read(0..self.len)).into_owned();
+                let mut out = Vec::with_capacity(2 + text.len() * 2);
+                for u in std::iter::once(0xFEFF).chain(text.encode_utf16()) {
+                    out.extend_from_slice(&if be { u.to_be_bytes() } else { u.to_le_bytes() });
+                }
+                Some(out)
+            }
+            Encoding::Legacy(e) => {
+                let text = String::from_utf8_lossy(&self.read(0..self.len)).into_owned();
+                let (out, _, lost) = e.encode(&text);
+                if lost {
+                    let fix = "pick File → Save with Encoding → UTF-8";
+                    return Err(io::Error::other(format!("some characters do not exist in {}; {fix}", e.name())));
+                }
+                Some(out.into_owned())
+            }
+        };
         {
             let mut w = BufWriter::with_capacity(1 << 20, File::create(&tmp)?);
-            match self.encoding {
-                Encoding::Utf8 | Encoding::Utf8Bom => {
-                    if self.encoding == Encoding::Utf8Bom {
-                        w.write_all(&[0xEF, 0xBB, 0xBF])?;
-                    }
+            if self.encoding == Encoding::Utf8Bom {
+                w.write_all(UTF8_BOM)?;
+            }
+            match &converted {
+                Some(out) => w.write_all(out)?,
+                None => {
                     for p in &self.pieces {
                         w.write_all(self.src(p))?;
                     }
                 }
-                Encoding::Utf16Le | Encoding::Utf16Be => {
-                    let be = self.encoding == Encoding::Utf16Be;
-                    let text = String::from_utf8_lossy(&self.read(0..self.len)).into_owned();
-                    let mut out = Vec::with_capacity(2 + text.len() * 2);
-                    for u in std::iter::once(0xFEFF).chain(text.encode_utf16()) {
-                        out.extend_from_slice(&if be { u.to_be_bytes() } else { u.to_le_bytes() });
-                    }
-                    w.write_all(&out)?;
-                }
             }
             w.into_inner().map_err(io::IntoInnerError::into_error)?.sync_all()?;
         }
+        drop(converted);
         // Windows refuses to replace a file that is still mapped, so drop our map first.
         self.orig = Orig::Mem(Vec::new());
         let renamed = fs::rename(&tmp, path);
         let backing = if renamed.is_ok() { path } else { &tmp };
-        match load(backing) {
-            Ok((orig, skip, _)) => {
-                self.orig = orig;
+        match load(backing, Some(self.encoding)) {
+            Ok(l) if l.orig.bytes().len() - l.skip == self.len => {
+                self.orig = l.orig;
                 self.add.clear();
-                self.set_pieces(if self.len == 0 { Vec::new() } else { vec![Piece { add: false, start: skip, len: self.len }] });
+                self.set_pieces(if self.len == 0 { Vec::new() } else { vec![Piece { add: false, start: l.skip, len: self.len }] });
+                self.stamp = Some(l.stamp);
+            }
+            // The conversion changed the text (bytes that were not valid UTF-8): show what is on disk now.
+            Ok(l) => {
+                *self = Self::from_orig(l.orig, l.skip, l.encoding, self.path.take());
+                self.stamp = Some(l.stamp);
             }
             Err(e) => {
                 // The text is safe on disk but no longer in memory: drop the path so an empty doc can't overwrite it.
@@ -511,6 +692,101 @@ impl Doc {
         self.dirty = false;
         Ok(())
     }
+
+    /// The unsaved state for crash recovery: only the edits when the original file is still mapped, else the whole text.
+    /// `None` if that is too large to write every few seconds.
+    pub fn snapshot(&self) -> Option<Vec<u8>> {
+        // shortcut: unsaved text > 256 MB → no recovery copy
+        const MAX: usize = 256 << 20;
+        let mapped = matches!(self.orig, Orig::Map(_)) && !self.changed_on_disk();
+        let size = if mapped { self.add.len() + self.pieces.len() * 32 } else { self.len };
+        if size > MAX {
+            return None;
+        }
+        let path = self.path.as_ref().map_or(String::new(), |p| p.display().to_string());
+        let ends = if self.crlf { "crlf" } else { "lf" };
+        let mut out = format!("XL recovery 1\n{path}\n{}\n{ends}\n", self.encoding.name()).into_bytes();
+        let line = |out: &mut Vec<u8>, s: String| out.extend_from_slice(s.as_bytes());
+        match self.stamp.filter(|_| mapped) {
+            Some((time, len)) => {
+                let t = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+                line(&mut out, format!("file {len} {} {}\npieces {}\n", t.as_secs(), t.subsec_nanos(), self.pieces.len()));
+                for p in &self.pieces {
+                    line(&mut out, format!("{} {} {}\n", u8::from(p.add), p.start, p.len));
+                }
+                line(&mut out, format!("add {}\n", self.add.len()));
+                out.extend_from_slice(&self.add);
+            }
+            None => {
+                line(&mut out, format!("text\npieces 1\n1 0 {0}\nadd {0}\n", self.len));
+                self.read_into(0..self.len, &mut out);
+            }
+        }
+        Some(out)
+    }
+
+    /// Rebuilds a document from `snapshot` bytes. Fails if they are damaged or the original file has changed.
+    pub fn restore(snap: &[u8]) -> io::Result<Doc> {
+        let bad = || io::Error::other("the recovery copy is damaged");
+        let mut rest = snap;
+        let mut next = || -> io::Result<&str> {
+            let i = memchr::memchr(b'\n', rest).ok_or_else(bad)?;
+            let (l, r) = (&rest[..i], &rest[i + 1..]);
+            rest = r;
+            std::str::from_utf8(l).map_err(|_| bad())
+        };
+        let num = |s: Option<&str>| s.and_then(|s| s.parse::<u64>().ok()).ok_or_else(bad);
+        if next()? != "XL recovery 1" {
+            return Err(bad());
+        }
+        let path = Some(next()?).filter(|p| !p.is_empty()).map(PathBuf::from);
+        let encoding = Encoding::from_name(next()?).ok_or_else(bad)?;
+        let crlf = next()? == "crlf";
+        let mut kind = next()?.split(' ');
+        let (orig, stamp) = match (kind.next(), &path) {
+            (Some("file"), Some(p)) => {
+                let (len, secs, nanos) = (num(kind.next())?, num(kind.next())?, num(kind.next())?);
+                let nanos = u32::try_from(nanos).ok().filter(|&n| n < 1_000_000_000).ok_or_else(bad)?;
+                let then = UNIX_EPOCH.checked_add(Duration::new(secs, nanos)).ok_or_else(bad)?;
+                // The edits point into the file's raw bytes, so map it as it is.
+                let l = load(p, Some(Encoding::Utf8))?;
+                if l.stamp != (then, len) {
+                    return Err(io::Error::other(format!("{} changed after the crash", p.display())));
+                }
+                (l.orig, Some(l.stamp))
+            }
+            (Some("text"), _) => (Orig::Mem(Vec::new()), None),
+            _ => return Err(bad()),
+        };
+        let count = num(next()?.strip_prefix("pieces "))?;
+        let mut pieces = Vec::new();
+        for _ in 0..count {
+            let mut p = next()?.split(' ');
+            let (add, start, len) = (num(p.next())? == 1, num(p.next())?, num(p.next())?);
+            let (start, len) = (usize::try_from(start).map_err(|_| bad())?, usize::try_from(len).map_err(|_| bad())?);
+            pieces.push(Piece { add, start, len });
+        }
+        let add_len = num(next()?.strip_prefix("add "))?;
+        if u64::try_from(rest.len()).ok() != Some(add_len) {
+            return Err(bad());
+        }
+        let add = rest.to_vec();
+        let fits = |p: &Piece| p.start.checked_add(p.len).is_some_and(|e| e <= if p.add { add.len() } else { orig.bytes().len() });
+        if !pieces.iter().all(fits) {
+            return Err(bad());
+        }
+        pieces.retain(|p| p.len > 0);
+        let mut d = Self::from_orig(Orig::Mem(Vec::new()), 0, encoding, path);
+        (d.orig, d.add, d.crlf, d.stamp, d.dirty) = (orig, add, crlf, stamp, true);
+        d.set_pieces(pieces);
+        let (mut lines, mut at) = (vec![0], 0);
+        for p in &d.pieces {
+            lines.extend(memchr::memchr_iter(b'\n', d.src(p)).map(|j| at + j + 1));
+            at += p.len;
+        }
+        d.lines = Lines::new(lines);
+        Ok(d)
+    }
 }
 
 #[cfg(test)]
@@ -519,6 +795,107 @@ mod tests {
 
     fn text(d: &Doc) -> Vec<u8> {
         d.read(0..d.len())
+    }
+
+    fn starts(d: &Doc) -> Vec<usize> {
+        let all: Vec<usize> = (0..d.line_count()).map(|i| d.line_start(i)).collect();
+        for (i, &s) in all.iter().enumerate() {
+            assert_eq!(d.line_of(s), i, "line {i} starts at {s}");
+            assert!(s == 0 || d.line_of(s - 1) == i - 1, "the byte before {s} is on line {}", i - 1);
+        }
+        all
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xl-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn recovery_copy_restores_edits_and_refuses_a_changed_or_damaged_original() {
+        let dir = temp_dir("recover");
+        let p = dir.join("r.txt");
+        fs::write(&p, "\u{FEFF}one\r\ntwo\r\nthree").expect("write");
+        let mut d = Doc::open(&p).expect("open");
+        d.replace(3..3, b" 1\r\nnew");
+        d.replace(0..1, b"O");
+        let snap = d.snapshot().expect("small");
+        let r = Doc::restore(&snap).expect("restore");
+        assert_eq!((text(&r), starts(&r)), (text(&d), starts(&d)));
+        assert_eq!((r.path.clone(), r.encoding, r.crlf, r.dirty), (Some(p.clone()), Encoding::Utf8Bom, true, true));
+        assert!(!r.changed_on_disk());
+        // Windows lets no one rewrite a file that is still mapped.
+        drop((d, r));
+
+        let mut untitled = Doc::from_bytes(b"a\nb");
+        untitled.replace(1..1, b"X");
+        let r = Doc::restore(&untitled.snapshot().expect("small")).expect("restore");
+        assert_eq!((text(&r), starts(&r), r.path.clone()), (b"aX\nb".to_vec(), vec![0, 3], None));
+
+        for cut in 0..snap.len() {
+            assert!(Doc::restore(&snap[..cut]).is_err(), "cut at {cut}");
+        }
+        let far = String::from_utf8_lossy(&snap).replace("\n0 4 2\n", "\n0 4 999\n");
+        assert_ne!(far.as_bytes(), snap);
+        assert!(Doc::restore(far.as_bytes()).is_err(), "a piece past the end of the file");
+        fs::write(&p, "\u{FEFF}one\r\ntwo\r\nthree, changed").expect("write");
+        assert!(Doc::restore(&snap).is_err(), "the original changed");
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn other_encodings_are_detected_read_and_saved_back_the_same() {
+        let dir = temp_dir("enc");
+        let p = dir.join("e.txt");
+        let latin = b"caf\xE9 na\xEFve \x80 5\r\nd\xE9j\xE0";
+        fs::write(&p, latin).expect("write");
+        let mut d = Doc::open(&p).expect("open");
+        assert_eq!((d.encoding.name(), text(&d)), ("windows-1252", "café naïve € 5\r\ndéjà".as_bytes().to_vec()));
+        d.save(&p).expect("save");
+        assert_eq!(fs::read(&p).expect("read"), latin);
+        d.replace(0..0, "日".as_bytes());
+        assert!(d.save(&p).is_err(), "日 does not exist in windows-1252");
+        assert_eq!(fs::read(&p).expect("read"), latin, "a failed save leaves the file alone");
+        d.encoding = Encoding::Utf8;
+        d.save(&p).expect("save");
+        assert_eq!(fs::read(&p).expect("read"), "日café naïve € 5\r\ndéjà".as_bytes());
+        assert_eq!(Doc::open(&p).expect("open").encoding, Encoding::Utf8);
+
+        // Windows lets no one rewrite a file that is still mapped.
+        drop(d);
+        let sjis = encoding_rs::SHIFT_JIS.encode("日本語\nテスト").0.into_owned();
+        fs::write(&p, &sjis).expect("write");
+        let mut d = Doc::open_as(&p, Encoding::from_name("Shift_JIS")).expect("open");
+        assert_eq!(text(&d), "日本語\nテスト".as_bytes());
+        d.replace(0..0, "新".as_bytes());
+        d.save(&p).expect("save");
+        assert_eq!(fs::read(&p).expect("read"), encoding_rs::SHIFT_JIS.encode("新日本語\nテスト").0.into_owned());
+        assert_eq!(text(&d), "新日本語\nテスト".as_bytes());
+
+        drop(d);
+        // One damaged byte in real UTF-8 text is not another encoding.
+        fs::write(&p, b"caf\xC3\xA9 d\xC3\xA9j\xC3\xA0 \xFF").expect("write");
+        assert_eq!(Doc::open(&p).expect("open").encoding, Encoding::Utf8);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_change_by_another_program_is_noticed_until_the_file_is_read_again() {
+        let dir = temp_dir("stamp");
+        let p = dir.join("s.txt");
+        fs::write(&p, "one").expect("write");
+        let mut d = Doc::open(&p).expect("open");
+        assert!(!d.changed_on_disk());
+        fs::OpenOptions::new().append(true).open(&p).expect("append").write_all(b" two").expect("write");
+        assert!(d.changed_on_disk());
+        assert!(!Doc::open(&p).expect("reopen").changed_on_disk());
+        d.replace(0..0, b"zero ");
+        d.save(&p).expect("save");
+        assert!(!d.changed_on_disk(), "our own save is not a change");
+        assert!(!Doc::from_bytes(b"x").changed_on_disk());
+        drop(d);
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
@@ -538,11 +915,11 @@ mod tests {
             d.replace(pos..pos + del, ins);
             model.splice(pos..pos + del, ins.iter().copied());
             assert_eq!(text(&d), model);
-            assert_eq!(d.lines, index_lines(&model));
+            assert_eq!(starts(&d), index_lines(&model));
         }
         while d.undo().is_some() {}
         assert_eq!(text(&d), start);
-        assert_eq!(d.lines, index_lines(&start));
+        assert_eq!(starts(&d), index_lines(&start));
         while d.redo().is_some() {}
         assert_eq!(text(&d), model);
     }
@@ -569,13 +946,13 @@ mod tests {
                 model.splice(r.clone(), with.iter().copied());
             }
             assert_eq!(text(&d), model);
-            assert_eq!(d.lines, index_lines(&model));
+            assert_eq!(starts(&d), index_lines(&model));
             d.undo();
             assert_eq!(text(&d), before);
-            assert_eq!(d.lines, index_lines(&before));
+            assert_eq!(starts(&d), index_lines(&before));
             d.redo();
             assert_eq!(text(&d), model);
-            assert_eq!(d.lines, index_lines(&model));
+            assert_eq!(starts(&d), index_lines(&model));
             assert!(d.find_piece_bytes_match(&model));
         }
     }
@@ -677,13 +1054,21 @@ mod bench {
         let t = Instant::now();
         d.replace(mid..mid, b"x");
         println!("one keypress in the middle: {:?}", t.elapsed());
+        let t = Instant::now();
+        d.replace(mid + 1..mid + 1, b"y");
+        d.replace(mid + 1..mid + 2, b"");
+        println!("two more keypresses there: {:?}", t.elapsed());
+        let t = Instant::now();
+        d.replace(mid + 1..mid + 1, b"\n");
+        d.replace(mid + 1..mid + 2, b"");
+        println!("Enter and Backspace there: {:?}", t.elapsed());
         for mode in [Mode::Exact, Mode::Contains, Mode::Similar] {
             let t = Instant::now();
             let (n, _) = search::count(&d, b"call indirect", mode, 0);
             println!("count {mode:?}: {n} in {:?}", t.elapsed());
         }
         let t = Instant::now();
-        let r = crate::results::find_all(&d, 0, "big", "call_indirect", Mode::Exact, "Exact");
+        let r = crate::results::find_all(&d, 0, "big", "call_indirect", Mode::Exact.into(), "Exact");
         println!("Find All: {} result lines in {:?}", r.jumps.len(), t.elapsed());
         let t = Instant::now();
         d.replace(mid..mid + 1, b"");

@@ -19,6 +19,30 @@ pub enum Mode {
     Similar,
 }
 
+/// How to match: the mode, and whether a match must not be part of a longer word.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct How {
+    pub mode: Mode,
+    pub whole: bool,
+}
+
+impl From<Mode> for How {
+    fn from(mode: Mode) -> Self {
+        How { mode, whole: false }
+    }
+}
+
+/// Letters, digits, `_` and every non-ASCII character count as parts of a word.
+pub fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+}
+
+/// True if no word runs across either end of `m`.
+fn is_whole(d: &Doc, m: &Range<usize>) -> bool {
+    let word = |p: usize| d.byte(p).is_some_and(is_word);
+    !(m.start > 0 && word(m.start - 1) && word(m.start)) && !(word(m.end - 1) && word(m.end))
+}
+
 fn is_sep(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'_' | b'-' | b'.')
 }
@@ -198,7 +222,8 @@ fn pattern(needle: &[u8], mode: Mode) -> Vec<u8> {
 }
 
 /// Calls `f` with each non-overlapping match that starts in `r`, in order, until `f` returns false.
-fn scan(d: &Doc, needle: &[u8], mode: Mode, r: Range<usize>, mut f: impl FnMut(Range<usize>) -> bool) {
+fn scan(d: &Doc, needle: &[u8], how: How, r: Range<usize>, mut f: impl FnMut(Range<usize>) -> bool) {
+    let mode = how.mode;
     let pat = pattern(needle, mode);
     if pat.is_empty() {
         return;
@@ -226,8 +251,12 @@ fn scan(d: &Doc, needle: &[u8], mode: Mode, r: Range<usize>, mut f: impl FnMut(R
         // A match that ran past the last block's end decides where this block may start matching.
         let skip = next.max(start) - start;
         let from = if mode == Mode::Similar { map.out(&buf, skip) } else { skip.min(hay.len()) };
-        for i in finder.find_iter(&hay[from..]) {
-            let i = from + i;
+        // `free` is where the next match may start; `stop` ends the whole scan. Returns false to end this block.
+        let (mut free, mut stop) = (from, false);
+        let mut visit = |i: usize| {
+            if i < free {
+                return true;
+            }
             let m = if mode == Mode::Similar {
                 let m = map.raw(&buf, i, pat.len());
                 start + m.start..start + m.end
@@ -235,22 +264,41 @@ fn scan(d: &Doc, needle: &[u8], mode: Mode, r: Range<usize>, mut f: impl FnMut(R
                 start + i..start + i + pat.len()
             };
             if m.start >= block_end {
-                break;
+                return false;
             }
+            if how.whole && !is_whole(d, &m) {
+                return true;
+            }
+            free = i + pat.len();
             next = m.end;
-            if !f(m) {
-                return;
+            stop = !f(m);
+            !stop
+        };
+        if how.whole {
+            // Every occurrence, overlapping ones too: a match inside a longer word may overlap a whole one.
+            let mut at = from;
+            while let Some(i) = finder.find(&hay[at..]) {
+                at += i + 1;
+                if !visit(at - 1) {
+                    break;
+                }
             }
+        } else {
+            // The same call as before whole-word search existed, so plain search keeps its speed.
+            let _ = finder.find_iter(&hay[from..]).try_for_each(|i| visit(from + i).then_some(()));
+        }
+        if stop {
+            return;
         }
         start = block_end;
     }
 }
 
 /// The first match at or after `from`, wrapping around to the start.
-pub fn find(d: &Doc, needle: &[u8], mode: Mode, from: usize) -> Option<Range<usize>> {
-    let mut hit = None;
+pub fn find(d: &Doc, needle: &[u8], how: impl Into<How>, from: usize) -> Option<Range<usize>> {
+    let (how, mut hit) = (how.into(), None);
     for r in [from..d.len(), 0..from] {
-        scan(d, needle, mode, r, |m| {
+        scan(d, needle, how, r, |m| {
             hit = Some(m);
             false
         });
@@ -262,14 +310,14 @@ pub fn find(d: &Doc, needle: &[u8], mode: Mode, from: usize) -> Option<Range<usi
 }
 
 /// Calls `f` with every match in the document, in order, until `f` returns false.
-pub fn each(d: &Doc, needle: &[u8], mode: Mode, f: impl FnMut(Range<usize>) -> bool) {
-    scan(d, needle, mode, 0..d.len(), f);
+pub fn each(d: &Doc, needle: &[u8], how: impl Into<How>, f: impl FnMut(Range<usize>) -> bool) {
+    scan(d, needle, how.into(), 0..d.len(), f);
 }
 
 /// Counts matches: `(all, starting before at)`.
-pub fn count(d: &Doc, needle: &[u8], mode: Mode, at: usize) -> (usize, usize) {
+pub fn count(d: &Doc, needle: &[u8], how: impl Into<How>, at: usize) -> (usize, usize) {
     let (mut all, mut before) = (0, 0);
-    scan(d, needle, mode, 0..d.len(), |m| {
+    scan(d, needle, how.into(), 0..d.len(), |m| {
         all += 1;
         before += usize::from(m.start < at);
         true
@@ -328,6 +376,27 @@ mod tests {
         assert_eq!(found(&d, "CAÑON", Mode::Similar, 0).as_deref(), Some("cañón"));
         assert_eq!(found(&d, "cafe", Mode::Similar, 0).as_deref(), Some("café"), "a match ending in an accent");
         assert_eq!(count(&d, b" - ", Mode::Similar, 0), (0, 0));
+    }
+
+    #[test]
+    fn whole_word_skips_matches_inside_longer_words() {
+        let whole = |mode| How { mode, whole: true };
+        let d = Doc::from_bytes("cat category Cat_ bobcat (cat) cat".as_bytes());
+        assert_eq!(count(&d, b"cat", Mode::Exact, 0).0, 5);
+        assert_eq!(count(&d, b"cat", whole(Mode::Exact), 0).0, 3);
+        assert_eq!(count(&d, b"cat", whole(Mode::Contains), 0).0, 3, "Cat_ is a longer word: _ is a word character");
+        assert_eq!(find(&d, b"cat", whole(Mode::Exact), 1), Some(26..29));
+        assert_eq!(count(&d, b"(cat)", whole(Mode::Exact), 0).0, 1, "a query that ends in punctuation needs no gap there");
+        let d = Doc::from_bytes("éa a aé user_name UserName".as_bytes());
+        assert_eq!(count(&d, b"a", whole(Mode::Exact), 0).0, 1, "accented letters are word characters");
+        assert_eq!(count(&d, b"user name", whole(Mode::Similar), 0).0, 2);
+        assert_eq!(count(&d, b"name", whole(Mode::Similar), 0).0, 0);
+        // The first "a-a" is inside "ba-a", but the whole one after it overlaps it.
+        let d = Doc::from_bytes(b"ba-a-a");
+        assert_eq!(find(&d, b"a-a", whole(Mode::Exact), 0), Some(3..6));
+        let mut edge = vec![b' '; BLOCK - 2];
+        edge.extend_from_slice(b"cat cats");
+        assert_eq!(count(&Doc::from_bytes(&edge), b"cat", whole(Mode::Exact), 0).0, 1, "the word ends in the next block");
     }
 
     #[test]

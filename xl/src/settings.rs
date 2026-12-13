@@ -93,6 +93,25 @@ impl Settings {
     }
 }
 
+/// The File menu lists this many recently opened files.
+const RECENT: usize = 12;
+
+/// Recently opened files, newest first, one path per line in %APPDATA%\XL\recent.
+pub fn load_recent() -> Vec<PathBuf> {
+    let text = dir().and_then(|d| fs::read_to_string(d.join("recent")).ok()).unwrap_or_default();
+    text.lines().filter(|l| !l.is_empty()).take(RECENT).map(PathBuf::from).collect()
+}
+
+/// Puts `path` first in `list`, drops the oldest past the limit, and saves the list.
+pub fn add_recent(list: &mut Vec<PathBuf>, path: &std::path::Path) -> io::Result<()> {
+    list.retain(|p| p != path);
+    list.insert(0, path.to_path_buf());
+    list.truncate(RECENT);
+    let d = dir().ok_or_else(|| io::Error::other("APPDATA is not set"))?;
+    fs::create_dir_all(&d)?;
+    fs::write(d.join("recent"), list.iter().map(|p| format!("{}\n", p.display())).collect::<String>())
+}
+
 /// One remembered tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionTab {

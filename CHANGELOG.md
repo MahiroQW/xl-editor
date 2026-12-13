@@ -5,8 +5,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Crash recovery: unsaved changes are copied to disk every 10 seconds. If XL or the PC stops without warning, the next start brings them back.
+- XL notices when another program changes an open file. Files up to 64 MB with no unsaved changes show the new text by themselves; for others the status bar says so, and F5 (File → Read Again from Disk) reads the file again. Saving over a file that changed asks first.
+- Whole-word search: the `|w|` button in the find bar, or Alt+W, skips matches inside longer words. It also works for Find All, Find in Files and Replace.
+- File → Open Recent lists the last 12 files.
+- Ctrl + mouse wheel changes the font size.
+- More encodings: files that are neither UTF-8 nor UTF-16 open as windows-1252 and are saved back the same way. File → Reopen with Encoding and Save with Encoding offer windows-1250 to 1258, Shift_JIS, EUC-JP, GBK, Big5 and EUC-KR. A save that would lose characters is refused and leaves the file alone.
+
 ### Changed
+- Typing in very large files no longer slows down with the number of lines: on a 1 GB file with 38 million lines a key press took 6 ms and now takes about 0.01 ms. The first key press at a new place far away takes about 30 ms once.
 - README and project page now explain why to use XL, what speed and memory to expect, and what XL does not do.
+
+### Fixed
+- Alt+Z no longer types a "z" into the find box.
 
 ## [0.2.0] - 2026-12-10
 
