@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 - Folder panel: File → Open Folder (Ctrl+Shift+O), or a folder dropped on the window, shows the folder as a tree at the left. A click opens a file or opens and closes a subfolder. Only subfolders and text files are listed. The tree follows changes made by other programs within two seconds. A right-click anywhere in the panel offers New File, New Folder, Rename, Cut, Copy, Paste and Delete. Delete asks first and moves to the Recycle Bin. Open tabs follow a file or folder that is renamed or moved; if a file in a folder has unsaved changes, XL asks whether to save before the folder is renamed or moved. The « button, or Ctrl+B, folds the panel away.
 
@@ -53,7 +55,8 @@ First public release.
 - Reads UTF-8, UTF-8 with BOM and UTF-16, LF and CRLF, and saves them back the same way. Saving writes a temporary copy first, so a failed save never damages the file.
 - Installer for the current user: Start menu shortcut, "Open with XL" on right-click, "Open with" entries for common text types, uninstall from Windows Settings.
 
-[Unreleased]: ../../compare/v0.3.0...HEAD
+[Unreleased]: ../../compare/v0.4.0...HEAD
+[0.4.0]: ../../compare/v0.3.0...v0.4.0
 [0.3.0]: ../../compare/v0.2.0...v0.3.0
 [0.2.0]: ../../compare/v0.1.0...v0.2.0
 [0.1.0]: ../../releases/tag/v0.1.0
