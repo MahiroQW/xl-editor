@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Folder panel: File → Open Folder (Ctrl+Shift+O), or a folder dropped on the window, shows the folder as a tree at the left. A click opens a file or opens and closes a subfolder. Only subfolders and text files are listed. The tree follows changes made by other programs within two seconds. A right-click anywhere in the panel offers New File, New Folder, Rename, Cut, Copy, Paste and Delete. Delete asks first and moves to the Recycle Bin. Open tabs follow a file or folder that is renamed or moved; if a file in a folder has unsaved changes, XL asks whether to save before the folder is renamed or moved. The « button, or Ctrl+B, folds the panel away.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

@@ -84,7 +84,7 @@ pub fn find_all(d: &Doc, tab: u64, name: &str, q: &str, how: How, mode_name: &st
 }
 
 /// True for files worth searching: not empty, and no NUL byte in the first 8 KB unless it is UTF-16.
-fn is_text(path: &Path) -> bool {
+pub fn is_text(path: &Path) -> bool {
     let mut head = [0u8; 8192];
     let Ok(n) = File::open(path).and_then(|mut f| f.read(&mut head)) else { return false };
     let head = &head[..n];

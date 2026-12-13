@@ -10,6 +10,7 @@ mod results;
 mod search;
 mod syntax;
 mod theme;
+mod tree;
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -455,6 +456,10 @@ enum Cmd {
     New,
     Settings,
     Open,
+    OpenFolder,
+    CloseFolder,
+    /// Fold the folder panel away, or bring it back.
+    FoldPanel,
     Save,
     SaveAs,
     CloseTab,
@@ -523,6 +528,32 @@ enum Drag {
     Lines(usize),
 }
 
+/// What the name box in the folder panel is for.
+#[derive(Clone)]
+enum Naming {
+    /// A new file in this folder.
+    File(PathBuf),
+    /// A new folder in this folder.
+    Folder(PathBuf),
+    /// A new name for this file or folder.
+    Rename(PathBuf),
+}
+
+/// What a right-click menu of the folder panel asked for.
+enum Act {
+    Name(Naming),
+    /// Remember this file or folder for Paste; true to move it, false to copy it.
+    Clip(PathBuf, bool),
+    /// Put the remembered one into this folder.
+    Paste(PathBuf),
+    Delete(PathBuf),
+}
+
+/// The last part of a path, for messages; the whole path if it has none.
+fn short(p: &std::path::Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 enum Bar {
     Find(String),
     Goto(String),
@@ -562,6 +593,14 @@ struct App {
     /// A results line was double-clicked; jump after drawing.
     jump: Option<Jump>,
     settings: Settings,
+    /// The folder shown in the side panel.
+    folder: Option<tree::Tree>,
+    /// The name box of the folder panel: what it is for, the text typed so far, and whether to give it the keyboard.
+    naming: Option<(Naming, String, bool)>,
+    /// The folder panel is folded away to a narrow strip.
+    folder_hidden: bool,
+    /// The file or folder that Cut (true) or Copy (false) of the folder panel remembered.
+    clip: Option<(PathBuf, bool)>,
     /// Files over 1 GB waiting for the user to confirm, with the note shown for each.
     pending_big: Vec<(PathBuf, String)>,
     /// The "don't show this again" box in that dialog.
@@ -601,6 +640,10 @@ impl App {
             pending_big: Vec::new(),
             dont_warn: false,
             settings,
+            folder: None,
+            naming: None,
+            clip: None,
+            folder_hidden: false,
         };
         app.listen(ctx);
         // A window started for one file in windows mode must not reopen the whole saved list.
@@ -723,6 +766,11 @@ impl App {
 
     /// Opens a file, first asking about files over 1 GB if the setting is on.
     fn open(&mut self, path: PathBuf) {
+        if path.is_dir() {
+            self.folder = Some(tree::Tree::new(path));
+            self.folder_hidden = false;
+            return;
+        }
         let already = self.tabs.iter().any(|t| t.doc.path.as_ref() == Some(&path));
         let size = std::fs::metadata(&path).map_or(0, |m| m.len());
         if self.settings.warn_big && size > BIG_FILE && !(already && self.settings.reuse_tab) {
@@ -844,6 +892,8 @@ impl App {
             (Modifiers::ALT | Modifiers::SHIFT, Key::F, Cmd::Format),
             (cs, Key::S, Cmd::SaveAs),
             (c, Key::S, Cmd::Save),
+            (cs, Key::O, Cmd::OpenFolder),
+            (c, Key::B, Cmd::FoldPanel),
             (c, Key::O, Cmd::Open),
             (c, Key::N, Cmd::New),
             (c, Key::Comma, Cmd::Settings),
@@ -874,6 +924,7 @@ impl App {
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.bar = None;
+            self.naming = None;
         }
     }
 
@@ -894,6 +945,13 @@ impl App {
                 self.tabs.push(Tab::new(Doc::empty()));
                 self.cur = n;
             }
+            Cmd::OpenFolder => {
+                if let Some(dir) = FileDialog::new().pick_folder() {
+                    self.open(dir);
+                }
+            }
+            Cmd::CloseFolder => self.folder = None,
+            Cmd::FoldPanel => self.folder_hidden = !self.folder_hidden,
             Cmd::Open => {
                 if let Some(files) = FileDialog::new().pick_files() {
                     files.into_iter().for_each(|f| self.open_user(f));
@@ -1267,7 +1325,8 @@ impl App {
         let mut cmd = None;
         let (mode, wrap, whole) = (self.mode, self.wrap, self.whole);
         let recent: Vec<String> = self.recent.iter().map(|p| p.display().to_string()).collect();
-        let (encoding, has_file) = (self.tab().doc.encoding, self.tab().doc.path.is_some());
+        let (encoding, has_file, has_folder) = (self.tab().doc.encoding, self.tab().doc.path.is_some(), self.folder.is_some());
+        let folded = self.folder_hidden;
         egui::MenuBar::new().ui(ui, |ui| {
             let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, c: Cmd| {
                 if ui.add(egui::Button::new(label).shortcut_text(RichText::new(keys).color(colors().dim))).clicked() {
@@ -1277,6 +1336,11 @@ impl App {
             ui.menu_button("File", |ui| {
                 item(ui, "New", "Ctrl+N", Cmd::New);
                 item(ui, "Open…", "Ctrl+O", Cmd::Open);
+                item(ui, "Open Folder…", "Ctrl+Shift+O", Cmd::OpenFolder);
+                if has_folder {
+                    item(ui, if folded { "Show Folder Panel" } else { "Hide Folder Panel" }, "Ctrl+B", Cmd::FoldPanel);
+                    item(ui, "Close Folder", "", Cmd::CloseFolder);
+                }
                 ui.add_enabled_ui(!recent.is_empty(), |ui| {
                     ui.menu_button("Open Recent", |ui| {
                         for (i, path) in recent.iter().enumerate() {
@@ -1395,6 +1459,221 @@ impl App {
         if let Some(i) = close {
             self.close_tab(i);
         }
+    }
+
+    /// The side panel: the open folder's tree. A click opens a file, or opens and closes a folder;
+    /// a right-click offers the file operations.
+    fn folder_ui(&mut self, ui: &mut egui::Ui) {
+        // New and pasted entries go into `dir`; `entry` is the row the menu is for (none for the top folder).
+        fn menu(ui: &mut egui::Ui, dir: &std::path::Path, entry: Option<&std::path::Path>, paste: bool, act: &mut Option<Act>) {
+            let mut item = |ui: &mut egui::Ui, label: &str, a: Act| {
+                if ui.button(label).clicked() {
+                    *act = Some(a);
+                }
+            };
+            item(ui, "New File…", Act::Name(Naming::File(dir.to_path_buf())));
+            item(ui, "New Folder…", Act::Name(Naming::Folder(dir.to_path_buf())));
+            if let Some(e) = entry {
+                ui.separator();
+                item(ui, "Rename…", Act::Name(Naming::Rename(e.to_path_buf())));
+                item(ui, "Cut", Act::Clip(e.to_path_buf(), true));
+                item(ui, "Copy", Act::Clip(e.to_path_buf(), false));
+                item(ui, "Delete", Act::Delete(e.to_path_buf()));
+            }
+            if paste {
+                ui.separator();
+                item(ui, "Paste", Act::Paste(dir.to_path_buf()));
+            }
+            if act.is_some() {
+                ui.close();
+            }
+        }
+        let Some(tree) = &self.folder else { return };
+        let current = self.tabs[self.cur].doc.path.clone();
+        let paste = self.clip.is_some();
+        let (mut close, mut fold, mut clicked, mut act, mut entered) = (false, false, None, None, false);
+        ui.horizontal(|ui| {
+            fold = ui.add(egui::Button::new(RichText::new("«").color(colors().fg)).frame(false)).on_hover_text("Hide this panel (Ctrl+B)").clicked();
+            close = ui.add(egui::Button::new(RichText::new("×").color(colors().dim)).frame(false)).on_hover_text("Close Folder").clicked();
+            let name = egui::Label::new(RichText::new(short(&tree.root)).color(colors().fg).strong()).truncate().sense(Sense::click());
+            let tip = format!("{}\nRight-click anywhere in this panel for new, rename, cut, copy, paste and delete", tree.root.display());
+            ui.add(name).on_hover_text(tip).context_menu(|ui| menu(ui, &tree.root, None, paste, &mut act));
+        });
+        if let Some((what, name, focus)) = &mut self.naming {
+            let hint = match what {
+                Naming::File(d) => format!("New file in {}: Enter makes it, Esc cancels", short(d)),
+                Naming::Folder(d) => format!("New folder in {}: Enter makes it, Esc cancels", short(d)),
+                Naming::Rename(p) => format!("New name for {}: Enter renames, Esc cancels", short(p)),
+            };
+            ui.label(RichText::new(hint).color(colors().caret));
+            let r = ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY));
+            if std::mem::take(focus) {
+                r.request_focus();
+            }
+            entered = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            self.bar_focused |= r.has_focus() || entered;
+        }
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        let rows = tree.rows();
+        let height = ui.text_style_height(&egui::TextStyle::Button);
+        let mut list_end = 0.0;
+        let area = egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, rows.len(), |ui, range| {
+            for &(depth, path, is_dir) in &rows[range] {
+                let mark = if !is_dir { "   " } else if tree.is_open(path) { "– " } else { "+ " };
+                let text = format!("{}{mark}{}", "   ".repeat(depth), short(path));
+                let here = current.as_deref() == Some(path);
+                let color = if is_dir || here { colors().fg } else { colors().dim };
+                let r = ui.add(egui::Button::selectable(here, RichText::new(text).color(color)).frame_when_inactive(false));
+                if r.clicked() {
+                    clicked = Some((path.to_path_buf(), is_dir));
+                }
+                let dir = if is_dir { path } else { path.parent().unwrap_or(&tree.root) };
+                r.context_menu(|ui| menu(ui, dir, Some(path), paste, &mut act));
+            }
+            list_end = ui.min_rect().bottom();
+        });
+        // The empty space under the last row stands for the top folder.
+        let blank = Rect::from_min_max(pos2(area.inner_rect.left(), list_end.max(area.inner_rect.top())), area.inner_rect.max);
+        if blank.is_positive() {
+            ui.interact(blank, ui.scope_id().with("blank"), Sense::click()).context_menu(|ui| menu(ui, &tree.root, None, paste, &mut act));
+        }
+        match act {
+            Some(Act::Name(what)) => {
+                let name = if let Naming::Rename(p) = &what { short(p) } else { String::new() };
+                self.naming = Some((what, name, true));
+            }
+            Some(Act::Clip(path, cut)) => {
+                self.msg = format!("{} {}: right-click a folder and pick Paste", if cut { "Cut" } else { "Copied" }, short(&path));
+                self.clip = Some((path, cut));
+            }
+            Some(Act::Paste(dir)) => self.paste(&dir),
+            Some(Act::Delete(path)) => self.delete_entry(&path),
+            None => {}
+        }
+        if entered {
+            self.finish_naming();
+        }
+        self.folder_hidden |= fold;
+        match clicked {
+            Some((dir, true)) => self.folder.as_mut().expect("checked above").toggle(&dir),
+            Some((file, false)) => self.open_user(file),
+            None if close => self.folder = None,
+            None => {}
+        }
+    }
+
+    /// Makes the file or folder, or does the rename, that the folder panel's name box asked for.
+    fn finish_naming(&mut self) {
+        let Some((what, name, _)) = self.naming.take() else { return };
+        let made = match &what {
+            Naming::File(d) => tree::create(d, &name, false),
+            Naming::Folder(d) => tree::create(d, &name, true),
+            Naming::Rename(old) => old.parent().ok_or_else(|| std::io::Error::other("this has no folder")).and_then(|dir| self.move_entry(old, dir, &name)),
+        };
+        match made {
+            Ok(path) => {
+                self.show_in_tree(path.parent());
+                if matches!(what, Naming::File(_)) {
+                    self.open_user(path);
+                }
+            }
+            Err(e) => {
+                self.msg = format!("Cannot use the name \"{}\": {e}", name.trim());
+                self.naming = Some((what, name, true));
+            }
+        }
+    }
+
+    /// Reads the tree again after a file operation, with `dir` shown open.
+    fn show_in_tree(&mut self, dir: Option<&std::path::Path>) {
+        let Some(t) = &mut self.folder else { return };
+        t.refresh();
+        if let Some(d) = dir {
+            t.show(d);
+        }
+    }
+
+    /// Moves or renames a file or folder, and takes the open tabs of it, or of files in it, along.
+    fn move_entry(&mut self, old: &std::path::Path, dir: &std::path::Path, name: &str) -> std::io::Result<PathBuf> {
+        let inside = |t: &Tab| t.doc.path.as_ref().is_some_and(|p| p.starts_with(old));
+        let unsaved: Vec<usize> = (0..self.tabs.len()).filter(|&i| self.tabs[i].doc.dirty && inside(&self.tabs[i])).collect();
+        if old.is_dir() && !unsaved.is_empty() {
+            let files = if unsaved.len() == 1 { format!("{} in {} has", self.tabs[unsaved[0]].name(), short(old)) } else { format!("{} files in {} have", unsaved.len(), short(old)) };
+            // No keeps the changes in their tabs, still unsaved; a save that fails stops the move.
+            if confirm(format!("{files} unsaved changes. Save before the folder is moved or renamed?")) && !unsaved.iter().all(|&i| self.save(i, false)) {
+                return Err(std::io::Error::other("a file could not be saved"));
+            }
+        }
+        // Windows refuses to move a folder while a file in it is open, so tabs of such files let go first.
+        let mut held = Vec::new();
+        if old.is_dir() {
+            for t in &mut self.tabs {
+                if t.doc.path.as_ref().is_some_and(|p| p.starts_with(old)) && t.doc.let_go() {
+                    held.push(t.id);
+                }
+            }
+        }
+        let made = tree::move_to(old, dir, name);
+        // A folder that was shown open stays open under its new name.
+        if let (Ok(new), Some(t)) = (&made, &mut self.folder)
+            && t.is_open(old)
+        {
+            t.show(new);
+        }
+        for t in &mut self.tabs {
+            let Some(path) = &t.doc.path else { continue };
+            if let (Ok(new), Ok(rest)) = (&made, path.strip_prefix(old)) {
+                t.doc.path = Some(if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) });
+                // The recovery copy still names the old path: write it again.
+                t.kept = None;
+            }
+            // Take hold again, at the new path or, if the move failed, the old one.
+            if held.contains(&t.id)
+                && let Some(p) = t.doc.path.clone()
+                && let Err(e) = t.doc.hold(&p)
+            {
+                // The text cannot be read without its file: show an empty tab, not a broken one.
+                t.doc = Doc::empty();
+                self.msg = format!("Lost the tab of {}: {e}", p.display());
+            }
+        }
+        made
+    }
+
+    /// Puts the cut or copied file or folder into `dir`.
+    fn paste(&mut self, dir: &std::path::Path) {
+        let Some((src, cut)) = self.clip.clone() else { return };
+        let done = if cut { self.move_entry(&src, dir, &short(&src)) } else { tree::copy_to(&src, dir) };
+        match done {
+            Ok(path) => {
+                self.msg = format!("{} {} to {}", if cut { "Moved" } else { "Copied" }, short(&src), path.display());
+                if cut {
+                    self.clip = None;
+                }
+                self.show_in_tree(Some(dir));
+            }
+            Err(e) => self.msg = format!("Cannot paste {}: {e}", short(&src)),
+        }
+    }
+
+    /// Moves a file or folder to the Recycle Bin, after asking. Its open tabs close first, and ask to save changes.
+    fn delete_entry(&mut self, path: &std::path::Path) {
+        if !confirm(format!("Move {} to the Recycle Bin?", short(path))) {
+            return;
+        }
+        while let Some(i) = self.tabs.iter().position(|t| t.doc.path.as_ref().is_some_and(|p| p.starts_with(path))) {
+            if !self.close_tab(i) {
+                return;
+            }
+        }
+        match tree::delete(path) {
+            Ok(()) => {
+                self.msg = format!("Moved {} to the Recycle Bin", short(path));
+                self.clip.take_if(|c| c.0.starts_with(path));
+            }
+            Err(e) => self.msg = format!("Cannot delete {}: {e}", short(path)),
+        }
+        self.show_in_tree(None);
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1530,7 +1809,7 @@ impl App {
                 });
             }
         }
-        self.bar_focused = focused;
+        self.bar_focused |= focused;
         if changed {
             self.found.clear();
         }
@@ -1885,6 +2164,9 @@ impl eframe::App for App {
             self.last_tick = Instant::now();
             self.ticks += 1;
             self.check_disk();
+            if let Some(t) = &mut self.folder {
+                t.refresh();
+            }
             if self.ticks.is_multiple_of(KEEP_EVERY) {
                 self.keep_unsaved();
             }
@@ -1916,10 +2198,27 @@ impl eframe::App for App {
         if let Some(cmd) = menu {
             self.run(&ctx, cmd);
         }
-        egui::Panel::top("tabs").frame(egui::Frame::new().fill(colors().bg_dark)).show(ui, |ui| self.tab_bar(ui));
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().fill(colors().bg_dark).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(ui, |ui| self.status_bar(ui));
+        // After the status bar and before the tabs, so the panel runs from the menu down to the status bar.
+        if self.folder.is_some() && self.folder_hidden {
+            // Folded away: a narrow strip with the button that brings the panel back.
+            egui::Panel::left("folder-strip").resizable(false).size_range(22.0..=22.0).frame(egui::Frame::new().fill(colors().bg_dark).inner_margin(2)).show(ui, |ui| {
+                let b = egui::Button::new(RichText::new("»").color(colors().fg)).frame(false);
+                if ui.add(b).on_hover_text("Show the folder panel (Ctrl+B)").clicked() {
+                    self.folder_hidden = false;
+                }
+            });
+        } else if self.folder.is_some() {
+            egui::Panel::left("folder")
+                .resizable(true)
+                .default_size(240.0)
+                .size_range(120.0..=600.0)
+                .frame(egui::Frame::new().fill(colors().bg_dark).inner_margin(egui::Margin::symmetric(6, 4)))
+                .show(ui, |ui| self.folder_ui(ui));
+        }
+        egui::Panel::top("tabs").frame(egui::Frame::new().fill(colors().bg_dark)).show(ui, |ui| self.tab_bar(ui));
         if self.bar.is_some() {
             egui::Panel::bottom("bar")
                 .frame(egui::Frame::new().fill(colors().bg_dark).inner_margin(egui::Margin::symmetric(10, 6)))

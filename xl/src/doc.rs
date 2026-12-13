@@ -354,6 +354,28 @@ impl Doc {
         d
     }
 
+    /// Lets go of the file on disk, so Windows can rename the folder it is in. True if `hold` must follow;
+    /// until then the text cannot be read.
+    pub fn let_go(&mut self) -> bool {
+        let mapped = matches!(self.orig, Orig::Map(_));
+        if mapped {
+            self.orig = Orig::Mem(Vec::new());
+        }
+        mapped
+    }
+
+    /// Takes hold of the file again after `let_go`, at the path it has now.
+    pub fn hold(&mut self, path: &Path) -> io::Result<()> {
+        // The edits point into the file's raw bytes, so map it as it is.
+        let l = load(path, Some(Encoding::Utf8))?;
+        if !self.pieces.iter().all(|p| p.add || p.start + p.len <= l.orig.bytes().len()) {
+            return Err(io::Error::other(format!("{} got shorter meanwhile", path.display())));
+        }
+        self.orig = l.orig;
+        self.path = Some(path.to_path_buf());
+        Ok(())
+    }
+
     /// True if the file was changed by another program since XL read or wrote it.
     pub fn changed_on_disk(&self) -> bool {
         self.path.as_deref().and_then(stamp_of).is_some_and(|s| Some(s) != self.stamp)
@@ -841,6 +863,32 @@ mod tests {
         assert!(Doc::restore(far.as_bytes()).is_err(), "a piece past the end of the file");
         fs::write(&p, "\u{FEFF}one\r\ntwo\r\nthree, changed").expect("write");
         assert!(Doc::restore(&snap).is_err(), "the original changed");
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_folder_can_be_renamed_once_its_open_file_is_let_go_and_edits_survive() {
+        let dir = temp_dir("hold");
+        fs::create_dir_all(dir.join("old")).expect("dir");
+        fs::write(dir.join("old/f.txt"), "one\ntwo").expect("write");
+        let mut d = Doc::open(&dir.join("old/f.txt")).expect("open");
+        d.replace(3..3, b" and a half");
+        assert!(fs::rename(dir.join("old"), dir.join("new")).is_err(), "Windows refuses while the file is mapped");
+        assert!(d.let_go());
+        fs::rename(dir.join("old"), dir.join("new")).expect("rename");
+        d.hold(&dir.join("new/f.txt")).expect("hold");
+        assert_eq!((text(&d), d.dirty, d.changed_on_disk()), (b"one and a half\ntwo".to_vec(), true, false));
+        d.undo();
+        assert_eq!(text(&d), b"one\ntwo");
+        d.redo();
+        d.save(&dir.join("new/f.txt")).expect("save");
+        assert_eq!(fs::read(dir.join("new/f.txt")).expect("read"), b"one and a half\ntwo");
+
+        assert!(d.let_go());
+        fs::write(dir.join("new/f.txt"), "x").expect("write");
+        assert!(d.hold(&dir.join("new/f.txt")).is_err(), "a shorter file cannot hold the text");
+        assert!(!Doc::from_bytes(b"in memory").let_go());
+        drop(d);
         fs::remove_dir_all(&dir).expect("cleanup");
     }
 

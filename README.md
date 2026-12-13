@@ -36,6 +36,7 @@ Memory use for that file is about 300 MB: 8 bytes for each line, and none for th
 ## What it does
 
 - **Editing**: tabs, undo and redo, word wrap, line numbers, Go to Line, a recent files list, zoom with Ctrl + mouse wheel, four themes (Dark, Midnight, Light, Sepia) that follow the Windows light or dark setting by default.
+- **Folder panel**: File → Open Folder shows a folder as a tree at the left, with its subfolders and text files. A click opens a file; a right-click offers new file, new folder, rename, cut, copy, paste and delete (to the Recycle Bin). The tree follows changes made by other programs, and Ctrl+B folds the panel away.
 - **Find**: three modes (Exact, Contains, and Similar, which ignores case, spaces, `_ - .` and accents), a whole-word switch, and a `3 of 101616` counter.
 - **Find All** and **Find in Files**: every matching line in a results tab; double-click a line to jump there.
 - **Replace** and **Replace All**: hundreds of thousands of replacements in one pass, undone with one Ctrl+Z.
