@@ -605,6 +605,12 @@ struct App {
     pending_big: Vec<(PathBuf, String)>,
     /// The "don't show this again" box in that dialog.
     dont_warn: bool,
+    /// Split view: the id of the tab in the half that is not the active one.
+    split: Option<u64>,
+    /// In split view, the active half is the right one.
+    right: bool,
+    /// The id of the tab the active half showed last frame.
+    shown: u64,
     /// Files handed over by a second XL start (open in tabs).
     inbox: Option<mpsc::Receiver<Vec<PathBuf>>>,
 }
@@ -639,6 +645,9 @@ impl App {
             inbox: None,
             pending_big: Vec::new(),
             dont_warn: false,
+            split: None,
+            right: false,
+            shown: 0,
             settings,
             folder: None,
             naming: None,
@@ -1436,17 +1445,34 @@ impl App {
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
-        let (mut pick, mut close) = (None, None);
+        let (mut pick, mut close, mut side, mut unsplit) = (None, None, None, false);
+        let split = self.split;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
             for (i, t) in self.tabs.iter().enumerate() {
-                let (fill, fg) = if i == self.cur { (colors().bg, colors().fg) } else { (colors().bg_dark, colors().dim) };
+                let (fill, fg) = match (i == self.cur, split == Some(t.id)) {
+                    (true, _) => (colors().bg, colors().fg),
+                    // The tab in the other half of a split view.
+                    (false, true) => (colors().bg, colors().dim),
+                    (false, false) => (colors().bg_dark, colors().dim),
+                };
                 egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
                     let dot = if t.doc.dirty { " ●" } else { "" };
                     let label = egui::Label::new(RichText::new(format!("{}{dot}", t.name())).color(fg)).sense(Sense::click());
-                    if ui.add(label).on_hover_text(t.doc.path.as_ref().map_or(String::new(), |p| p.display().to_string())).clicked() {
+                    let r = ui.add(label).on_hover_text(t.doc.path.as_ref().map_or(String::new(), |p| p.display().to_string()));
+                    if r.clicked() {
                         pick = Some(i);
                     }
+                    r.context_menu(|ui| {
+                        if ui.button("Show in Other Half").clicked() {
+                            side = Some(i);
+                            ui.close();
+                        }
+                        if split.is_some() && ui.button("Close Split View").clicked() {
+                            unsplit = true;
+                            ui.close();
+                        }
+                    });
                     if ui.add(egui::Button::new(RichText::new("×").color(fg)).frame(false)).clicked() {
                         close = Some(i);
                     }
@@ -1459,6 +1485,46 @@ impl App {
         if let Some(i) = close {
             self.close_tab(i);
         }
+        if unsplit {
+            self.split = None;
+        }
+        if let Some(i) = side {
+            self.show_beside(i);
+        }
+    }
+
+    /// Splits the view in two, with tab `i` in the half that is not the active one.
+    fn show_beside(&mut self, i: usize) {
+        let n = self.tabs.len();
+        if n < 2 {
+            self.msg = "Split view needs two tabs: open a second file first".into();
+            return;
+        }
+        if self.split.is_none() {
+            self.right = false;
+        }
+        self.split = Some(self.tabs[i].id);
+        // The active half cannot show the same tab: it moves on to the next one.
+        if i == self.cur {
+            self.cur = (i + 1) % n;
+        }
+        self.shown = self.tabs[self.cur].id;
+    }
+
+    /// Draws the tab `i` in one half. True if a mouse press made this half the active one.
+    fn pane(&mut self, ui: &mut egui::Ui, i: usize, keys: bool, active: bool) -> bool {
+        let act = std::mem::replace(&mut self.cur, i);
+        let space = ui.available_rect_before_wrap();
+        let took = if self.tabs[i].settings {
+            self.settings_ui(ui);
+            false
+        } else {
+            self.editor(ui, keys && active, active)
+        };
+        // The text is painted, not laid out: claim the space, or the half shrinks to nothing.
+        ui.advance_cursor_after_rect(space);
+        self.cur = act;
+        took
     }
 
     /// The side panel: the open folder's tree. A click opens a file, or opens and closes a folder;
@@ -1849,13 +1915,14 @@ impl App {
         }
     }
 
-    fn editor(&mut self, ui: &mut egui::Ui, keys: bool) {
+    /// `active` is false for the other half of a split view. True if a mouse press landed in the text.
+    fn editor(&mut self, ui: &mut egui::Ui, keys: bool, active: bool) -> bool {
         let ctx = ui.ctx().clone();
         let font = FontId::monospace(self.settings.font_size);
         let (rh, cw) = ctx.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, 'M')));
         let full = ui.available_rect_before_wrap();
         let wrap = self.wrap;
-        let reveal = std::mem::take(&mut self.reveal);
+        let reveal = active && std::mem::take(&mut self.reveal);
         let t = &mut self.tabs[self.cur];
 
         let digits = t.doc.line_count().to_string().len().max(3);
@@ -1919,7 +1986,7 @@ impl App {
         let bar = ui.interact(track, ui.scope_id().with("scroll"), Sense::click_and_drag());
         let mut zoomed = false;
         // After a key press egui can lose the pointer until it moves; the wheel should still scroll then.
-        if ctx.pointer_latest_pos().is_none_or(|p| full.contains(p)) {
+        if ctx.pointer_latest_pos().map_or(active, |p| full.contains(p)) {
             for e in ctx.input(|i| i.events.clone()) {
                 let Event::MouseWheel { unit, delta, modifiers, .. } = e else { continue };
                 // One notch = 3 lines, applied at once like Windows does; egui's default is ~2.4, animated.
@@ -1950,9 +2017,10 @@ impl App {
         if !down {
             self.drag = None;
         }
+        let took = pressed && area.hovered();
         // Follow the raw pointer from the press on: egui's drag only starts after a few pixels, which made selection jump.
         if let Some(p) = ctx.pointer_latest_pos()
-            && (self.drag.is_some() || (pressed && area.hovered()))
+            && ((active && self.drag.is_some()) || took)
         {
             if !text.contains(p) {
                 // Past an edge: scroll at a speed set by the distance, the same at any frame rate.
@@ -2016,7 +2084,7 @@ impl App {
             });
             let f = f64::from(((p.y - track.top() - grab) / span).clamp(0.0, 1.0));
             t.top = t.doc.row_start(t.doc.row_of((f * t.doc.len() as f64) as usize, w), w);
-        } else {
+        } else if !down {
             self.grab = None;
         }
         let max_h = t.width.saturating_sub(cols);
@@ -2032,7 +2100,7 @@ impl App {
                 if (x0..=x0 + thumb_w).contains(&p.x) { p.x - x0 } else { thumb_w / 2.0 }
             });
             t.hcol = (((p.x - htrack.left() - grab) / hspan).clamp(0.0, 1.0) * max_h as f32).round() as usize;
-        } else {
+        } else if !down {
             self.hgrab = None;
         }
         if moved {
@@ -2132,7 +2200,7 @@ impl App {
             widest = widest.max(col + 1);
             if r == cur_row {
                 let cx = x(col_of(&buf, t.cursor - rs));
-                tp.line_segment([pos2(cx, y), pos2(cx, y + rh)], Stroke::new(2.0, colors().caret));
+                tp.line_segment([pos2(cx, y), pos2(cx, y + rh)], Stroke::new(2.0, if active { colors().caret } else { colors().dim }));
             }
             row = d.next_row(r, w);
         }
@@ -2156,6 +2224,7 @@ impl App {
                 self.msg = format!("Settings not saved: {e}");
             }
         }
+        took
     }
 }
 
@@ -2235,10 +2304,33 @@ impl eframe::App for App {
                 .frame(egui::Frame::new().fill(colors().bg_dark).inner_margin(egui::Margin::symmetric(10, 6)))
                 .show(ui, |ui| self.bar_ui(ui));
         }
-        if self.tabs[self.cur].settings {
-            egui::CentralPanel::no_frame().show(ui, |ui| self.settings_ui(ui));
-        } else {
-            egui::CentralPanel::no_frame().show(ui, |ui| self.editor(ui, keys));
+        let id = self.tabs[self.cur].id;
+        // A click on the tab of the other half makes that half the active one.
+        if self.split == Some(id) {
+            self.split = Some(self.shown);
+            self.right = !self.right;
+        }
+        self.shown = id;
+        // The split ends when the tab of the other half is closed.
+        let other = self.split.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+        self.split = other.map(|o| self.tabs[o].id);
+        match other {
+            None => _ = egui::CentralPanel::no_frame().show(ui, |ui| self.pane(ui, self.cur, keys, true)),
+            Some(o) => {
+                let (l, r) = if self.right { (o, self.cur) } else { (self.cur, o) };
+                let width = ui.available_width();
+                let mut act = self.cur;
+                let half = egui::Panel::right("split").resizable(true).default_size(width / 2.0).size_range(120.0..=(width - 120.0).max(120.0));
+                if half.frame(egui::Frame::new()).show(ui, |ui| self.pane(ui, r, keys, r == act)).inner {
+                    act = r;
+                }
+                if egui::CentralPanel::no_frame().show(ui, |ui| self.pane(ui, l, keys, l == act)).inner {
+                    act = l;
+                }
+                (self.cur, self.right) = (act, act == r);
+                self.split = Some(self.tabs[if act == r { l } else { r }].id);
+                self.shown = self.tabs[act].id;
+            }
         }
         self.big_file_dialog(&ctx);
         if let Some(j) = self.jump.take() {

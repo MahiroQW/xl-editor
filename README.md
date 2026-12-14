@@ -36,6 +36,7 @@ Memory use for that file is about 300 MB: 8 bytes for each line, and none for th
 ## What it does
 
 - **Editing**: tabs, undo and redo, word wrap, line numbers, Go to Line, a recent files list, zoom with Ctrl + mouse wheel, four themes (Dark, Midnight, Light, Sepia) that follow the Windows light or dark setting by default.
+- **Split view**: right-click a tab and pick Show in Other Half to see two tabs side by side. Each half scrolls on its own. A click in a half makes it the active one: typing, find and save act there. The line between the halves can be dragged, and Close Split View in the same menu ends it.
 - **Folder panel**: File → Open Folder shows a folder as a tree at the left, with its subfolders and files. A click opens a text file; other files are greyed out and cannot be opened, but can be renamed, moved, copied and deleted; a right-click offers new file, new folder, rename, cut, copy, paste and delete (to the Recycle Bin). The tree follows changes made by other programs, and Ctrl+B folds the panel away.
 - **Find**: three modes (Exact, Contains, and Similar, which ignores case, spaces, `_ - .` and accents), a whole-word switch, and a `3 of 101616` counter.
 - **Find All** and **Find in Files**: every matching line in a results tab; double-click a line to jump there.
